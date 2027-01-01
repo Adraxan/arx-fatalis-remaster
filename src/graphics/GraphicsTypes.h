@@ -123,6 +123,8 @@ struct EERIEPOLY {
 	float area = 0.f;
 	RoomHandle room = RoomHandle(0);
 	unsigned short uslInd[4] = { 0, 0, 0, 0 };
+	//! Arx remaster: how much of the lights that were painted in with shadows arrives here, 0 to 15
+	unsigned char paintedShare[4] = { 0, 0, 0, 0 };
 	
 	constexpr EERIEPOLY() arx_noexcept_default
 	

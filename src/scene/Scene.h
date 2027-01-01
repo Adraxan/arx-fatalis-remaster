@@ -71,6 +71,9 @@ void RoomDrawRelease();
 
 bool VisibleSphere(const Sphere & sphere);
 
+//! Check only the screen, not the rooms: a light can reach the view from a room that is not visible
+bool isSphereOnScreen(const Vec3f & pos, float radius);
+
 enum EntityVisibility {
 	EntityInactive,
 	EntityNotInView,

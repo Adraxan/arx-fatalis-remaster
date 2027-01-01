@@ -46,6 +46,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 
 #include "core/Core.h"
 
+#include <string_view>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -100,9 +101,11 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "graphics/GlobalFog.h"
 #include "graphics/GraphicsTypes.h"
 #include "graphics/Math.h"
+#include "graphics/ObjectLook.h"
 #include "graphics/Raycast.h"
 #include "graphics/Renderer.h"
 #include "graphics/Vertex.h"
+#include "graphics/data/CornerStones.h"
 #include "graphics/data/TextureContainer.h"
 #include "graphics/effects/Decal.h"
 #include "graphics/effects/Fade.h"
@@ -257,6 +260,12 @@ void runGame() {
 
 Entity * FlyingOverObject(const Vec2s & pos) {
 	
+	// Arx remaster: test pictures without a marked object in the middle
+	static const char * const testPoint = std::getenv("ARX_TEST_POINT");
+	if(testPoint && std::string_view(testPoint) == "off") {
+		return nullptr;
+	}
+	
 	if(g_draggedEntity) {
 		return g_draggedEntity;
 	}
@@ -402,6 +411,9 @@ void levelInit() {
 	
 	PrepareIOTreatZone(1);
 	
+	// Arx remaster: only now it is known where the doors and levers are
+	corners::thingsPlaced();
+	
 	progressBarAdvance(2.f);
 	LoadLevelScreen();
 
@@ -422,6 +434,8 @@ void levelInit() {
 	}
 	
 	ARX_NPC_RestoreCuts();
+	
+	objectlook::prepare();
 	
 	ResetVVPos(entities.player());
 	

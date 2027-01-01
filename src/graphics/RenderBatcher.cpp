@@ -23,7 +23,11 @@
 #include <map>
 #include <vector>
 
+#include "core/Core.h"
 #include "graphics/Draw.h"
+#include "graphics/GraphicsTypes.h"
+#include "graphics/Math.h"
+#include "graphics/opengl/SoftParticles.h"
 #include "graphics/texture/Texture.h"
 
 #include "platform/profiler/Profiler.h"
@@ -61,11 +65,24 @@ void RenderBatcher::render() {
 	
 	ARX_PROFILE_FUNC();
 	
+	// Arx remaster: no straight lines where mist and smoke cut through walls and floors
+	int soft = -1;
+	
 	for(auto & batch : m_BatchedSprites) {
 		if(!batch.second.empty()) {
 			UseRenderState state(batch.first.apply());
 			UseTextureState textureState(TextureStage::FilterLinear, batch.first.getWrapMode());
+			bool canFade = batch.first.canFade();
+			if(canFade && soft < 0) {
+				soft = softparticles::prepare(g_size.size(), g_preparedCamera.m_viewToClip) ? 1 : 0;
+			}
+			if(canFade && soft > 0) {
+				softparticles::begin();
+			}
 			EERIEDRAWPRIM(Renderer::TriangleList, &batch.second.front(), batch.second.size(), true);
+			if(canFade && soft > 0) {
+				softparticles::end();
+			}
 			GRenderer->GetTextureStage(0)->setAlphaOp(TextureStage::OpSelectArg1);
 		}
 	}
@@ -140,6 +157,11 @@ bool RenderMaterial::operator<(const RenderMaterial & other) const {
 	
 	// Materials are equals...
 	return false;
+}
+
+bool RenderMaterial::canFade() const {
+	// The other ways of blending wouldn't disappear with a darker colour
+	return m_texture && m_depthTest && m_blendType != Opaque && m_blendType != Subtractive2;
 }
 
 RenderState RenderMaterial::apply() const {

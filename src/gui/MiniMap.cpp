@@ -46,8 +46,10 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 
 #include "gui/MiniMap.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <utility>
 
@@ -64,7 +66,10 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 
 #include "graphics/Draw.h"
 #include "graphics/Math.h"
+#include "graphics/Renderer.h"
 #include "graphics/data/TextureContainer.h"
+#include "graphics/image/Image.h"
+#include "graphics/opengl/PostProcess.h"
 #include "graphics/texture/TextureStage.h"
 #include "graphics/texture/Texture.h"
 
@@ -76,6 +81,8 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "scene/Interactive.h"
 #include "scene/SaveFormat.h"
 #include "scene/Tiles.h"
+
+#include "platform/Time.h"
 
 #include "util/Cast.h"
 #include "util/Range.h"
@@ -204,13 +211,163 @@ void MiniMap::reset() {
 	resetLevels();
 }
 
+void MiniMap::loadMapTexture(MapLevel level) {
+	res::path levelMap = "graph/levels/level" + std::to_string(u32(level)) + "/map";
+	m_levels[level].m_texContainer = TextureContainer::Load(levelMap, TextureContainer::NoColorKey);
+}
+
 void MiniMap::purgeTexContainer() {
+	
+	delete m_paper;
+	m_paper = nullptr;
 	
 	for(MiniMapData & level : m_levels) {
 		delete level.m_texContainer;
 		level.m_texContainer = nullptr;
 	}
 	
+}
+
+// Arx remaster: the corner map in the colours of the book ("paper") instead of the negative of them
+
+static float luminance(Vec3f color) {
+	return glm::dot(color, Vec3f(0.2126f, 0.7152f, 0.0722f));
+}
+
+//! Color of one pixel in 0..255
+static Vec3f imagePixel(const Image & image, size_t index) {
+	size_t channels = image.getNumChannels();
+	const unsigned char * p = image.getData() + index * channels;
+	if(channels < 3) {
+		return Vec3f(float(p[0]));
+	}
+	Vec3f color{ float(p[0]), float(p[1]), float(p[2]) };
+	if(image.getFormat() == Image::Format_B8G8R8 || image.getFormat() == Image::Format_B8G8R8A8) {
+		std::swap(color.r, color.b);
+	}
+	return color;
+}
+
+static Vec3f averageColor(const Image & image, Vec2i begin, Vec2i end) {
+	Vec3f sum(0.f);
+	size_t count = 0;
+	for(s32 y = begin.y; y < end.y; y++) {
+		for(s32 x = begin.x; x < end.x; x++) {
+			sum += imagePixel(image, size_t(y) * image.getWidth() + size_t(x));
+			count++;
+		}
+	}
+	return count ? sum / float(count) : Vec3f(0.f);
+}
+
+//! Color of the paper of the book, from the middle of its left page
+static Vec3f bookPaperColor() {
+	Image book;
+	if(!book.load("graph/interface/book/ingame_books.bmp") || book.getWidth() < 220 || book.getHeight() < 270) {
+		return Vec3f(0.f);
+	}
+	return averageColor(book, Vec2i(40, 40), Vec2i(220, 270));
+}
+
+/*!
+ * Average color of the walls of the loaded area, from their original textures.
+ * The textures that make up less than a tenth of the walls are left out to save time.
+ */
+static Vec3f wallColor(const TileData & background) {
+	
+	std::map<TextureContainer *, float> areas;
+	float total = 0.f;
+	for(auto tile : background.tiles()) {
+		for(const EERIEPOLY & ep : tile.polygons()) {
+			if(!ep.tex || !ep.tex->m_pTexture || std::abs(ep.norm.y) > 0.5f
+			   || (ep.type & (POLY_WATER | POLY_TRANS | POLY_LAVA | POLY_NODRAW | POLY_HIDE))) {
+				continue;
+			}
+			areas[ep.tex] += ep.area;
+			total += ep.area;
+		}
+	}
+	
+	std::vector<std::pair<float, TextureContainer *>> walls;
+	for(const auto & entry : areas) {
+		walls.emplace_back(entry.second, entry.first);
+	}
+	std::sort(walls.begin(), walls.end(), [](const auto & a, const auto & b) { return a.first > b.first; });
+	
+	Vec3f sum(0.f);
+	float used = 0.f;
+	for(const auto & [ area, texture ] : walls) {
+		if(used > total * 0.9f) {
+			break;
+		}
+		Image image;
+		if(!image.load(texture->m_pTexture->getFileName())) {
+			continue;
+		}
+		Vec2i size = Vec2i(s32(image.getWidth()), s32(image.getHeight()));
+		sum += averageColor(image, Vec2i(0), size) * area;
+		used += area;
+	}
+	
+	return used > 0.f ? sum / used : Vec3f(0.f);
+}
+
+Texture * MiniMap::paperMap(MapLevel level) {
+	
+	if(m_paper && m_paperArea == m_currentArea && m_paperLevel == level) {
+		return m_paper;
+	}
+	
+	TextureContainer * original = m_levels[level].m_texContainer;
+	if(!original || !original->m_pTexture || !m_activeBkg) {
+		return nullptr;
+	}
+	
+	PlatformInstant begin = platform::getTime();
+	
+	Image source;
+	Vec3f paper = bookPaperColor();
+	if(paper == Vec3f(0.f) || !source.load(original->m_pTexture->getFileName())) {
+		return nullptr;
+	}
+	
+	// A quarter of the way from the hue of the paper to that of the walls, the brightness stays the paper's
+	Vec3f hue = paper / luminance(paper);
+	Vec3f walls = wallColor(*m_activeBkg);
+	if(luminance(walls) > 1.f) {
+		hue = glm::mix(hue, walls / luminance(walls), 0.25f);
+	}
+	Vec3f tinted = hue * luminance(paper);
+	
+	Image map;
+	map.create(source.getWidth(), source.getHeight(), Image::Format_R8G8B8A8);
+	for(size_t i = 0; i < source.getWidth() * source.getHeight(); i++) {
+		// The stored map is dark in corridors and nearly white along the walls: the reverse of the book
+		float brightness = glm::clamp(0.66f - (luminance(imagePixel(source, i)) - 40.f) * 0.0027f, 0.11f, 0.62f);
+		Vec3f color = glm::clamp(tinted * brightness, Vec3f(0.f), Vec3f(255.f));
+		unsigned char * p = map.getData() + i * 4;
+		p[0] = static_cast<unsigned char>(color.r);
+		p[1] = static_cast<unsigned char>(color.g);
+		p[2] = static_cast<unsigned char>(color.b);
+		p[3] = 255;
+	}
+	
+	delete m_paper;
+	m_paper = GRenderer->createTexture();
+	if(!m_paper->create(map, Texture::HasMipmaps)) {
+		delete m_paper;
+		m_paper = nullptr;
+		return nullptr;
+	}
+	m_paperArea = m_currentArea;
+	m_paperLevel = level;
+	
+	LogInfo << "Minimap: paper " << int(paper.r) << ' ' << int(paper.g) << ' ' << int(paper.b)
+	        << ", walls " << int(walls.r) << ' ' << int(walls.g) << ' ' << int(walls.b)
+	        << ", tinted " << int(tinted.r) << ' ' << int(tinted.g) << ' ' << int(tinted.b)
+	        << " in " << toMsf(platform::getTime() - begin) << " ms";
+	
+	return m_paper;
 }
 
 void MiniMap::showPlayerMiniMap(MapLevel level) {
@@ -234,12 +391,25 @@ void MiniMap::showPlayerMiniMap(MapLevel level) {
 	}
 	
 	// Draw the background
-	drawBackground(level, miniMapRect, start, miniMapZoom, 20.f, true, 0.5f);
+	bool onPaper = postprocess::splitPosition() < 1.f;
+	Texture * paper = nullptr;
+	if(onPaper && size_t(level) < m_levels.size()) {
+		if(!m_levels[level].m_texContainer) {
+			loadMapTexture(level);
+		}
+		paper = paperMap(level);
+		onPaper = (paper != nullptr);
+	}
+	if(paper) {
+		drawBackground(level, miniMapRect, start, miniMapZoom, 20.f, false, 0.9f, paper);
+	} else {
+		drawBackground(level, miniMapRect, start, miniMapZoom, 20.f, true, 0.5f);
+	}
 	
 	// Draw the player (red arrow)
 	if(level == getMapLevelForArea(m_currentArea)) {
-		drawPlayer(playerSize, playerPos, true);
-		drawDetectedEntities(start, miniMapZoom);
+		drawPlayer(playerSize, playerPos, true, onPaper);
+		drawDetectedEntities(start, miniMapZoom, onPaper);
 	}
 	
 }
@@ -410,7 +580,7 @@ Vec2f MiniMap::worldToMapPos(Vec3f pos, float zoom) {
 }
 
 void MiniMap::drawBackground(MapLevel level, Rect boundaries, Vec2f start, float zoom,
-                            float fadeBorder, bool invColor, float alpha) {
+                            float fadeBorder, bool invColor, float alpha, Texture * paper) {
 	
 	if(size_t(level) >= m_levels.size()) {
 		return;
@@ -419,11 +589,14 @@ void MiniMap::drawBackground(MapLevel level, Rect boundaries, Vec2f start, float
 	m_mapVertices.clear();
 	
 	if(!m_levels[level].m_texContainer) {
-		res::path levelMap = "graph/levels/level" + std::to_string(u32(level)) + "/map";
-		m_levels[level].m_texContainer = TextureContainer::Load(levelMap, TextureContainer::NoColorKey);
+		loadMapTexture(level);
 	}
 	
-	GRenderer->SetTexture(0, m_levels[level].m_texContainer);
+	if(paper) {
+		GRenderer->SetTexture(0, paper);
+	} else {
+		GRenderer->SetTexture(0, m_levels[level].m_texContainer);
+	}
 	
 	Vec2f d(0.f);
 	if(m_levels[level].m_texContainer) {
@@ -444,7 +617,9 @@ void MiniMap::drawBackground(MapLevel level, Rect boundaries, Vec2f start, float
 	}
 	
 	RenderState desiredState = render2D();
-	if(invColor) {
+	if(paper) {
+		desiredState.setBlend(BlendSrcAlpha, BlendInvSrcAlpha);
+	} else if(invColor) {
 		desiredState.setBlend(BlendOne, BlendInvSrcColor);
 	} else {
 		desiredState.setBlend(BlendZero, BlendInvSrcColor);
@@ -538,7 +713,11 @@ void MiniMap::drawBackground(MapLevel level, Rect boundaries, Vec2f start, float
 				}
 			}
 			
-			verts[vert].color = Color::gray(v * alpha).toRGB();
+			if(paper) {
+				verts[vert].color = Color::white.toRGB(u8(glm::clamp(v * alpha, 0.f, 1.f) * 255.f));
+			} else {
+				verts[vert].color = Color::gray(v * alpha).toRGB();
+			}
 			
 			oo += v;
 		}
@@ -555,18 +734,25 @@ void MiniMap::drawBackground(MapLevel level, Rect boundaries, Vec2f start, float
 	}
 	
 	if(!m_mapVertices.empty()) {
+		if(paper) {
+			// The edge fades and what is not revealed stays away through the alpha of the vertices
+			GRenderer->GetTextureStage(0)->setAlphaOp(TextureStage::OpModulate);
+		}
 		EERIEDRAWPRIM(Renderer::TriangleList, m_mapVertices.data(), m_mapVertices.size());
+		if(paper) {
+			GRenderer->GetTextureStage(0)->setAlphaOp(TextureStage::OpSelectArg1);
+		}
 	}
 	
 }
 
-void MiniMap::drawPlayer(float playerSize, Vec2f playerPos, bool alphaBlending) {
+void MiniMap::drawPlayer(float playerSize, Vec2f playerPos, bool alphaBlending, bool onPaper) {
 	
 	GRenderer->SetAntialiasing(true);
 	
 	std::array<TexturedVertex, 4> verts;
 	for(TexturedVertex & vertex : verts) {
-		vertex.color = Color::red.toRGB();
+		vertex.color = (onPaper ? Color(176, 44, 30) : Color::red).toRGB();
 		vertex.w = 1;
 		vertex.p.z = 0.00001f;
 	}
@@ -588,7 +774,7 @@ void MiniMap::drawPlayer(float playerSize, Vec2f playerPos, bool alphaBlending) 
 	
 	GRenderer->ResetTexture(0);
 	
-	UseRenderState state(alphaBlending ? render2D().blend(BlendOne, BlendInvSrcColor) : render2D());
+	UseRenderState state((alphaBlending && !onPaper) ? render2D().blend(BlendOne, BlendInvSrcColor) : render2D());
 	
 	EERIEDRAWPRIM(Renderer::TriangleFan, verts.data());
 	
@@ -596,7 +782,7 @@ void MiniMap::drawPlayer(float playerSize, Vec2f playerPos, bool alphaBlending) 
 	
 }
 
-void MiniMap::drawDetectedEntities(Vec2f start, float zoom) {
+void MiniMap::drawDetectedEntities(Vec2f start, float zoom, bool onPaper) {
 	
 	if(!m_pTexDetect) {
 		m_pTexDetect = TextureContainer::Load("graph/particles/flare");
@@ -645,6 +831,11 @@ void MiniMap::drawDetectedEntities(Vec2f start, float zoom) {
 			5.f * zoom / 250.f,
 			5.f * zoom / 250.f
 		);
+		if(onPaper) {
+			// Adding red to bright paper would hardly show: darken the paper under the dot first
+			UseRenderState darken(render2D().blend(BlendZero, BlendInvSrcColor));
+			EERIEDrawBitmap(rect, 0, m_pTexDetect, Color::white * col);
+		}
 		EERIEDrawBitmap(rect, 0, m_pTexDetect, Color::red * col);
 	}
 	

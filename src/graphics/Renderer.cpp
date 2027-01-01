@@ -51,7 +51,7 @@ void Renderer::SetTexture(unsigned int textureStage, Texture * pTexture) {
 void Renderer::SetTexture(unsigned int textureStage, TextureContainer * pTextureContainer) {
 	
 	if(pTextureContainer && pTextureContainer->m_pTexture) {
-		GetTextureStage(textureStage)->setTexture(pTextureContainer->m_pTexture);
+		GetTextureStage(textureStage)->setTexture(pTextureContainer->currentTexture());
 	} else {
 		GetTextureStage(textureStage)->resetTexture();
 	}

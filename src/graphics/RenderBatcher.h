@@ -55,6 +55,9 @@ struct RenderMaterial {
 
 	bool operator<(const RenderMaterial & other) const;
 	RenderState apply() const;
+	
+	//! Can particles with this material fade out near surfaces?
+	bool canFade() const;
 
 	Texture * getTexture() const { return m_texture; }
 	void resetTexture() { m_texture = nullptr; }

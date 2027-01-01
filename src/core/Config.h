@@ -137,6 +137,7 @@ public:
 		bool screenShake;
 		
 		int levelOfDetail;
+		int remasterQuality; //!< 0 low, 1 medium, 2 high, 3 ultra
 		float fogDistance;
 		bool antialiasing;
 		int maxAnisotropicFiltering;

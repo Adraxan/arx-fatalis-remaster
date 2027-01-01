@@ -45,9 +45,15 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 // Copyright (c) 1999-2000 ARKANE Studios SA. All rights reserved
 
 #include "scene/Scene.h"
+#include "scene/SmallLife.h"
+#include "scene/SmallPlants.h"
+#include "scene/SmallSparks.h"
 
 #include <cmath>
 #include <cstdio>
+#include <string>
+#include <set>
+#include <cstdlib>
 #include <array>
 #include <memory>
 #include <utility>
@@ -81,7 +87,15 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "graphics/Math.h"
 #include "graphics/Raycast.h"
 #include "graphics/VertexBuffer.h"
+#include "graphics/data/CornerStones.h"
 #include "graphics/data/TextureContainer.h"
+#include "graphics/opengl/WaterSurface.h"
+#include "graphics/opengl/BounceLight.h"
+#include "graphics/opengl/LavaLight.h"
+#include "graphics/opengl/ModelLight.h"
+#include "graphics/opengl/PostProcess.h"
+#include "graphics/opengl/ShadowMap.h"
+#include "graphics/opengl/WorldLight.h"
 #include "graphics/effects/BlobShadow.h"
 #include "graphics/effects/Decal.h"
 #include "graphics/effects/Halo.h"
@@ -251,6 +265,10 @@ static bool FrustrumsClipSphere(const RoomData::Frustums & frustums, const Spher
 	}
 	
 	return true;
+}
+
+bool isSphereOnScreen(const Vec3f & pos, float radius) {
+	return distanceToPoint(efpPlaneNear, pos) + radius > 0.f && IsSphereInFrustrum(pos, g_screenFrustum, radius);
 }
 
 bool VisibleSphere(const Sphere & sphere) {
@@ -808,6 +826,8 @@ static void ARX_PORTALS_Frustrum_ClearIndexCount(RoomHandle room) {
 	for(TextureContainer & material : util::dereference(g_rooms->rooms[room].ppTextureContainer)) {
 		SMY_ARXMAT & roomMat = material.m_roomBatches[room];
 		roomMat.indexCounts[BatchBucket_Opaque] = 0;
+		roomMat.straightCorners = 0;
+		roomMat.wornCorners = 0;
 		roomMat.indexCounts[BatchBucket_Blended] = 0;
 		roomMat.indexCounts[BatchBucket_Multiplicative] = 0;
 		roomMat.indexCounts[BatchBucket_Additive] = 0;
@@ -1028,6 +1048,33 @@ static void RenderWater() {
 		return;
 	}
 	
+	// Arx remaster: a real surface for lying water, only waterfalls keep the original pattern
+	const bool ours = watersurface::available();
+	if(ours) {
+		static std::vector<Vec3f> triangles;
+		triangles.clear();
+		for(const EERIEPOLY * ep : vPolyWater) {
+			if(!(ep->type & POLY_FALL)) {
+				for(int corner : { 0, 1, 2, 3, 2, 1 }) {
+					if(corner == 3 && !(ep->type & POLY_QUAD)) {
+						break;
+					}
+					triangles.push_back(ep->v[corner].p);
+				}
+			}
+		}
+		watersurface::draw(triangles, g_size.size(), g_preparedCamera.m_worldToView, g_preparedCamera.m_viewToClip,
+		                   float(toMsi(g_gameTime.now()) % 3600000) * 0.001f, enviro ? enviro->currentTexture() : nullptr);
+		if(postprocess::splitPosition() <= 0.f) {
+			vPolyWater.erase(std::remove_if(vPolyWater.begin(), vPolyWater.end(), [](const EERIEPOLY * ep) {
+				return !(ep->type & POLY_FALL);
+			}), vPolyWater.end());
+			if(vPolyWater.empty()) {
+				return;
+			}
+		}
+	}
+	
 	size_t iNbIndice = 0;
 	int iNb = vPolyWater.size();
 	
@@ -1195,6 +1242,89 @@ static void RenderLava() {
 	vPolyLava.clear();
 }
 
+static void activateTile(Vec2s index) {
+	auto tile = g_tiles->get(index);
+	if(!tile.active()) {
+		for(auto neighbour : g_tiles->tilesAround(tile, 1)) {
+			if(!neighbour.active()) {
+				neighbour.setActive();
+				ComputeTileLights(neighbour);
+			}
+		}
+	}
+}
+
+/*!
+ * Worn corners: each of the two walls has half of the stones. They stand out a little, so that both halves can be seen
+ * as soon as one of the walls can be seen, even if the other wall faces away or its room is not drawn at all.
+ */
+struct CornerPart {
+	const corners::Patch * patch;
+	bool wall;
+	std::array<bool, 2> stones;
+};
+static std::vector<CornerPart> g_cornersNextRoom; //!< stones that belong to other rooms than the wall that can be seen
+static std::vector<RoomHandle> g_cornerRooms; //!< rooms of which nothing else is drawn
+static u32 g_cornerFrame = 0;
+
+//! Draws the worn corners of a wall instead of the polygon itself
+static void drawCorner(Room & room, const CornerPart & part, SMY_VERTEX * roomVertices, bool split) {
+	
+	const corners::Patch & patch = *part.patch;
+	EERIEPOLY & ep = const_cast<EERIEPOLY &>(*patch.poly);
+	SMY_ARXMAT & roomMat = ep.tex->m_roomBatches[patch.room];
+	u32 & indexCount = roomMat.indexCounts[BatchBucket_Opaque];
+	const u32 before = indexCount;
+	unsigned short * indices = room.indexBuffer.data() + roomMat.indexOffsets[BatchBucket_Opaque];
+	auto add = [&](const std::vector<unsigned short> & list) {
+		for(unsigned short index : list) {
+			indices[indexCount++] = static_cast<unsigned short>(patch.first + index);
+		}
+	};
+	if(part.wall) {
+		add(patch.wall);
+	}
+	for(size_t i = 0; i < 2; i++) {
+		if(part.stones[i]) {
+			add(patch.stones[i]);
+		}
+	}
+	if(split) {
+		roomMat.wornCorners += indexCount - before;
+	}
+	
+	ApplyTileLights(&ep, patch.tile);
+	SMY_VERTEX * vertices = roomVertices + roomMat.vertexOffset + patch.first;
+	for(size_t i = 0; i < patch.vertices.size(); i++) {
+		corners::fill(vertices[i], patch, i);
+	}
+	
+}
+
+//! Stones of corners whose other wall is drawn in another room. Call when all visible rooms are done.
+static void drawCornersOfNextRooms() {
+	
+	const bool split = postprocess::splitPosition() > 0.f;
+	for(CornerPart & part : g_cornersNextRoom) {
+		corners::Patch & patch = const_cast<corners::Patch &>(*part.patch);
+		const size_t side = part.stones[0] ? 0 : 1;
+		Room & room = g_rooms->rooms[patch.room];
+		if(patch.drawn[side] == g_cornerFrame || !room.pVertexBuffer) {
+			continue;
+		}
+		patch.drawn[side] = g_cornerFrame;
+		activateTile(patch.tile);
+		drawCorner(room, part, room.pVertexBuffer->lock(NoOverwrite), split);
+		room.pVertexBuffer->unlock();
+		if(g_rooms->frustums[patch.room].empty()
+		   && std::find(g_cornerRooms.begin(), g_cornerRooms.end(), patch.room) == g_cornerRooms.end()) {
+			g_cornerRooms.push_back(patch.room);
+		}
+	}
+	g_cornersNextRoom.clear();
+	
+}
+
 static void ARX_PORTALS_Frustrum_RenderRoomTCullSoft(RoomHandle roomIndex, const Vec3f & camPos) {
 	
 	ARX_PROFILE_FUNC();
@@ -1214,19 +1344,16 @@ static void ARX_PORTALS_Frustrum_RenderRoomTCullSoft(RoomHandle roomIndex, const
 	
 	SMY_VERTEX * pMyVertex = room.pVertexBuffer->lock(NoOverwrite);
 	
+	const bool wornCorners = corners::enabled();
+	const bool splitCorners = wornCorners && postprocess::splitPosition() > 0.f;
+	static std::vector<CornerPart> cornerParts;
+	cornerParts.clear();
+	
 	for(const EP_DATA & epd : room.epdata) {
 		
-		auto tile = g_tiles->get(epd.tile);
-		if(!tile.active()) {
-			for(auto neighbour : g_tiles->tilesAround(tile, 1)) {
-				if(!neighbour.active()) {
-					neighbour.setActive();
-					ComputeTileLights(neighbour);
-				}
-			}
-		}
+		activateTile(epd.tile);
 		
-		EERIEPOLY * ep = &tile.polygons()[epd.idx];
+		EERIEPOLY * ep = &g_tiles->get(epd.tile).polygons()[epd.idx];
 		if(!ep->tex) {
 			continue;
 		}
@@ -1252,6 +1379,16 @@ static void ARX_PORTALS_Frustrum_RenderRoomTCullSoft(RoomHandle roomIndex, const
 			}
 		}
 		
+		// Arx remaster: worn corners
+		corners::Patch * patch = wornCorners ? corners::patchOf(*ep) : nullptr;
+		if(patch) {
+			cornerParts.push_back({ patch, true, { true, true } });
+			patch->drawn[0] = patch->drawn[1] = g_cornerFrame;
+			if(!splitCorners) {
+				continue;
+			}
+		}
+		
 		BatchBucket transparencyType;
 		
 		if(ep->type & POLY_TRANS) {
@@ -1273,12 +1410,14 @@ static void ARX_PORTALS_Frustrum_RenderRoomTCullSoft(RoomHandle roomIndex, const
 		u32 & indexCount = roomMat.indexCounts[transparencyType];
 		unsigned short * indices = room.indexBuffer.data() + roomMat.indexOffsets[transparencyType] + indexCount;
 		
-		*indices++ = ep->uslInd[0];
-		*indices++ = ep->uslInd[1];
-		*indices++ = ep->uslInd[2];
-		indexCount += 3;
+		if(!patch) {
+			*indices++ = ep->uslInd[0];
+			*indices++ = ep->uslInd[1];
+			*indices++ = ep->uslInd[2];
+			indexCount += 3;
+		}
 		
-		if(to == 4) {
+		if(to == 4 && !patch) {
 			*indices++ = ep->uslInd[3];
 			*indices++ = ep->uslInd[2];
 			*indices++ = ep->uslInd[1];
@@ -1296,6 +1435,10 @@ static void ARX_PORTALS_Frustrum_RenderRoomTCullSoft(RoomHandle roomIndex, const
 				if(to == 4) {
 					vertices[ep->uslInd[3]].color = Color::white.toRGBA();
 				}
+				// Lava and the like shine by themselves, without a normal the wall light leaves them alone
+				for(int k = 0; k < to; k++) {
+					vertices[ep->uslInd[k]].normal = Vec3f(0.f);
+				}
 			} else  if(!(ep->type & POLY_TRANS)) {
 				ApplyTileLights(ep, epd.tile);
 				vertices[ep->uslInd[0]].color = ep->color[0];
@@ -1303,6 +1446,13 @@ static void ARX_PORTALS_Frustrum_RenderRoomTCullSoft(RoomHandle roomIndex, const
 				vertices[ep->uslInd[2]].color = ep->color[2];
 				if(to & 4) {
 					vertices[ep->uslInd[3]].color = ep->color[3];
+				}
+				// The level's static light is loaded after the vertex buffers are filled
+				for(int k = 0; k < to; k++) {
+					vertices[ep->uslInd[k]].baked = ep->v[k].color;
+					// The length is not needed for more than this and is never above one
+					vertices[ep->uslInd[k]].normal = ep->nrml[k] * (1.f + 2.f * float(ep->paintedShare[k])
+					                                 / std::max(glm::length(ep->nrml[k]), 0.01f));
 				}
 			}
 			
@@ -1359,15 +1509,52 @@ static void ARX_PORTALS_Frustrum_RenderRoomTCullSoft(RoomHandle roomIndex, const
 		
 	}
 	
+	const size_t cornerWalls = cornerParts.size();
+	for(size_t i = 0; i < cornerWalls; i++) {
+		const corners::Patch & patch = *cornerParts[i].patch;
+		for(size_t side = 0; side < 2; side++) {
+			corners::Patch * other = patch.otherPatch[side];
+			const size_t otherSide = patch.otherSide[side];
+			if(!other || other->drawn[otherSide] == g_cornerFrame) {
+				continue;
+			}
+			const CornerPart part = { other, false, { otherSide == 0, otherSide == 1 } };
+			if(other->room == roomIndex) {
+				other->drawn[otherSide] = g_cornerFrame;
+				activateTile(other->tile);
+				cornerParts.push_back(part);
+			} else {
+				g_cornersNextRoom.push_back(part);
+			}
+		}
+	}
+	if(splitCorners) {
+		for(size_t i = 0; i < cornerWalls; i++) {
+			const EERIEPOLY & ep = *cornerParts[i].patch->poly;
+			SMY_ARXMAT & roomMat = ep.tex->m_roomBatches[roomIndex];
+			u32 & indexCount = roomMat.indexCounts[BatchBucket_Opaque];
+			unsigned short * indices = room.indexBuffer.data() + roomMat.indexOffsets[BatchBucket_Opaque];
+			for(size_t k : { 0, 1, 2, 3, 2, 1 }) {
+				indices[indexCount++] = ep.uslInd[k];
+			}
+			roomMat.straightCorners += 6;
+		}
+	}
+	for(const CornerPart & part : cornerParts) {
+		drawCorner(room, part, pMyVertex, splitCorners);
+	}
+	
 	room.pVertexBuffer->unlock();
 	
 }
 
-static void BackgroundRenderOpaque(RoomHandle roomIndex) {
+static void BackgroundRenderOpaquePass(RoomHandle roomIndex, bool original) {
 	
 	ARX_PROFILE_FUNC();
 	
 	Room & room = g_rooms->rooms[roomIndex];
+	
+	const bool pixelLight = !original && worldlight::begin(room);
 	
 	for(TextureContainer & material : util::dereference(room.ppTextureContainer)) {
 		
@@ -1379,6 +1566,16 @@ static void BackgroundRenderOpaque(RoomHandle roomIndex) {
 		GRenderer->SetTexture(0, &material);
 		
 		RenderState baseState = render3D();
+		
+		// Arx remaster: list the textures on screen to know which ones to work on
+		static const bool listTextures = std::getenv("ARX_TEST_TEXTURES") != nullptr;
+		if(listTextures) {
+			static std::set<std::string> known;
+			if(known.insert(material.m_texName.string()).second) {
+				LogInfo << "Wall texture " << material.m_texName << " " << material.size().x << "x" << material.size().y
+				        << " triangles " << roomMat.indexCounts[BatchBucket_Opaque] / 3;
+			}
+		}
 		baseState.setAlphaCutout(material.m_pTexture && material.m_pTexture->hasAlpha());
 		UseRenderState state(baseState);
 		
@@ -1387,16 +1584,51 @@ static void BackgroundRenderOpaque(RoomHandle roomIndex) {
 		} else {
 			GRenderer->GetTextureStage(0)->setColorOp(TextureStage::OpModulate);
 		}
+		if(pixelLight) {
+			worldlight::setMaterial(material, (material.userflags & POLY_METAL) ? 2.f : 1.f);
+		}
 		
-		room.pVertexBuffer->drawIndexed(Renderer::TriangleList, roomMat.vertexCount, roomMat.vertexOffset,
-		                                room.indexBuffer.data() + roomMat.indexOffsets[BatchBucket_Opaque],
-		                                roomMat.indexCounts[BatchBucket_Opaque]);
+		const unsigned short * indices = room.indexBuffer.data() + roomMat.indexOffsets[BatchBucket_Opaque];
+		const u32 count = roomMat.indexCounts[BatchBucket_Opaque] - roomMat.wornCorners;
+		const u32 first = original ? count : count - roomMat.straightCorners;
+		if(first > 0) {
+			room.pVertexBuffer->drawIndexed(Renderer::TriangleList, roomMat.vertexCount, roomMat.vertexOffset,
+			                                indices, first);
+		}
+		if(!original && roomMat.wornCorners > 0) {
+			room.pVertexBuffer->drawIndexed(Renderer::TriangleList, roomMat.vertexCount, roomMat.vertexOffset,
+			                                indices + count, roomMat.wornCorners);
+		}
 		
 		EERIEDrawnPolys += roomMat.indexCounts[BatchBucket_Opaque];
 		
 	}
 	
+	if(pixelLight) {
+		worldlight::end();
+	}
+	
 	GRenderer->GetTextureStage(0)->setColorOp(TextureStage::OpModulate);
+	
+}
+
+static void BackgroundRenderOpaque(RoomHandle roomIndex) {
+	
+	float split = postprocess::splitPosition();
+	if(split <= 0.f || split >= 1.f) {
+		BackgroundRenderOpaquePass(roomIndex, split >= 1.f);
+		return;
+	}
+	
+	// Split screen: original textures and light on the left, ours on the right
+	s32 middle = s32(split * float(g_size.width()));
+	TextureContainer::s_forceOriginal = true;
+	GRenderer->SetScissor(Rect(0, 0, middle, g_size.height()));
+	BackgroundRenderOpaquePass(roomIndex, true);
+	TextureContainer::s_forceOriginal = false;
+	GRenderer->SetScissor(Rect(middle, 0, g_size.width(), g_size.height()));
+	BackgroundRenderOpaquePass(roomIndex, false);
+	GRenderer->SetScissor(Rect());
 	
 }
 
@@ -1574,9 +1806,13 @@ void ARX_SCENE_Update() {
 		ARX_PORTALS_Frustrum_ComputeRoom(room, g_screenFrustum, camPos, camDepth);
 	}
 	
+	g_cornerFrame++;
+	g_cornerRooms.clear();
+	g_cornersNextRoom.clear();
 	for(RoomHandle room : g_rooms->visibleRooms) {
 		ARX_PORTALS_Frustrum_RenderRoomTCullSoft(room, camPos);
 	}
+	drawCornersOfNextRooms();
 	
 	ARX_THROWN_OBJECT_Manage(g_gameTime.lastFrameDuration());
 	
@@ -1589,12 +1825,20 @@ void ARX_SCENE_Render() {
 	
 	ARX_PROFILE_FUNC();
 	
+	shadowmap::update();
+	lavalight::update();
+	bouncelight::update();
+	modellight::setActive(true);
+	
 	if(uw_mode) {
 		GRenderer->GetTextureStage(0)->setMipMapLODBias(10.f);
 	}
 	
 	if(g_rooms) {
 		for(RoomHandle room : g_rooms->visibleRooms) {
+			BackgroundRenderOpaque(room);
+		}
+		for(RoomHandle room : g_cornerRooms) {
 			BackgroundRenderOpaque(room);
 		}
 	}
@@ -1613,6 +1857,10 @@ void ARX_SCENE_Render() {
 	
 	PopAllTriangleListOpaque();
 	
+	smalllife::render();
+	smallplants::render();
+	smallsparks::render();
+	
 	// *Now* draw the player
 	if(entities.player()->animlayer[0].cur_anim) {
 		float invisibility = std::min(0.9f, entities.player()->invisibility);
@@ -1630,6 +1878,8 @@ void ARX_SCENE_Render() {
 	PolyBoomDraw();
 	
 	PopAllTriangleListTransparency();
+	
+	modellight::setActive(false);
 	
 	GRenderer->SetFogColor(Color());
 	

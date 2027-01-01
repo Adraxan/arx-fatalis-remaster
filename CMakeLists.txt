@@ -993,15 +993,20 @@ set(GAME_SOURCES
 )
 
 set(GRAPHICS_SOURCES
+	src/graphics/FpsTest.cpp
 	src/graphics/Draw.cpp
 	src/graphics/DrawLine.cpp
 	src/graphics/DrawDebug.cpp
 	src/graphics/GlobalFog.cpp
 	src/graphics/Math.cpp
+	src/graphics/ObjectLook.cpp
 	src/graphics/Raycast.cpp
+	src/graphics/RemasterQuality.cpp
 	src/graphics/Renderer.cpp
 	src/graphics/RenderBatcher.cpp
+	src/graphics/ZoneLook.cpp
 	src/graphics/data/FTL.cpp
+	src/graphics/data/CornerStones.cpp
 	src/graphics/data/Mesh.cpp
 	src/graphics/data/MeshManipulation.cpp
 	src/graphics/data/TextureContainer.cpp
@@ -1043,9 +1048,19 @@ set(GRAPHICS_OPENGL_SOURCES
 	src/graphics/opengl/GLDebug.cpp
 	src/graphics/opengl/GLTexture.cpp
 	src/graphics/opengl/GLTextureStage.cpp
+	src/graphics/opengl/TextureCache.cpp
 	src/graphics/opengl/GLVertexBuffer.cpp
 	src/graphics/opengl/OpenGLRenderer.cpp
 	src/graphics/opengl/OpenGLUtil.cpp
+	src/graphics/opengl/MaterialShine.cpp
+	src/graphics/opengl/BounceLight.cpp
+	src/graphics/opengl/LavaLight.cpp
+	src/graphics/opengl/ModelLight.cpp
+	src/graphics/opengl/PostProcess.cpp
+	src/graphics/opengl/WorldLight.cpp
+	src/graphics/opengl/ShadowMap.cpp
+	src/graphics/opengl/SoftParticles.cpp
+	src/graphics/opengl/WaterSurface.cpp
 )
 
 set(GUI_SOURCES
@@ -1204,6 +1219,9 @@ set(SCENE_SOURCES
 	src/scene/Object.cpp
 	src/scene/Rooms.cpp
 	src/scene/Scene.cpp
+	src/scene/SmallLife.cpp
+	src/scene/SmallPlants.cpp
+	src/scene/SmallSparks.cpp
 	src/scene/Tiles.cpp
 )
 

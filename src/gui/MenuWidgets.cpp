@@ -170,6 +170,13 @@ void MainMenuDoFrame() {
 		g_mainMenu = new MainMenu();
 		g_mainMenu->init();
 		
+		// Arx remaster: open the video options right away for automatic test pictures
+		static bool testMenu = std::getenv("ARX_TEST_MENU") != nullptr;
+		if(testMenu) {
+			testMenu = false;
+			page = Page_OptionsVideo;
+		}
+		
 		g_mainMenu->requestPage(page);
 		if(page != Page_None) {
 			g_mainMenu->initWindowPages();

@@ -75,9 +75,12 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "graphics/Draw.h"
 #include "graphics/Math.h"
 #include "graphics/VertexBuffer.h"
+#include "graphics/data/CornerStones.h"
 #include "graphics/data/TextureContainer.h"
 #include "graphics/data/FastSceneFormat.h"
 #include "graphics/particle/ParticleEffects.h"
+#include "graphics/opengl/BounceLight.h"
+#include "graphics/opengl/LavaLight.h"
 #include "graphics/texture/Texture.h"
 
 #include "io/resource/ResourcePath.h"
@@ -939,6 +942,7 @@ static bool loadFastScene(const res::path & file, const char * data, const char 
 	progressBarAdvance();
 	LoadLevelScreen();
 	
+	corners::waitForThings();
 	ComputePortalVertexBuffer();
 	progressBarAdvance();
 	LoadLevelScreen();
@@ -1009,6 +1013,10 @@ void ComputePortalVertexBuffer() {
 	}
 	
 	EERIE_PORTAL_ReleaseOnlyVertexBuffer();
+	
+	lavalight::levelChanged();
+	bouncelight::levelChanged();
+	corners::levelChanged();
 	
 	LogDebug("Creating scene VBOs");
 	
@@ -1082,6 +1090,14 @@ void ComputePortalVertexBuffer() {
 				info.opaque += nindices;
 			}
 			
+			if(const corners::Patch * patch = corners::patchOf(poly)) {
+				// Space for the original and the worn corner, both are drawn in split screen
+				const int more = int(patch->indexCount());
+				info.opaque += more;
+				nindices += more;
+				nvertices += int(patch->vertices.size());
+			}
+			
 			vertexCount += nvertices;
 			indexCount += nindices;
 		}
@@ -1106,6 +1122,17 @@ void ComputePortalVertexBuffer() {
 		// Now fill the buffers
 		
 		SMY_VERTEX * vertex = room->pVertexBuffer->lock(NoOverwrite);
+		
+		room->lavaStart = -1;
+		room->bounceStart = -1;
+		room->boundsMin = Vec3f(std::numeric_limits<float>::max());
+		room->boundsMax = Vec3f(std::numeric_limits<float>::lowest());
+		auto fillLighting = [&room](SMY_VERTEX & v, const EERIEPOLY & poly, size_t i) {
+			v.normal = poly.nrml[i];
+			v.baked = (poly.type & POLY_GLOW) ? Color::white.toRGBA() : poly.v[i].color;
+			room->boundsMin = glm::min(room->boundsMin, v.p);
+			room->boundsMax = glm::max(room->boundsMax, v.p);
+		};
 		
 		u32 startIndex = 0;
 		u32 startIndexCull = 0;
@@ -1142,6 +1169,7 @@ void ComputePortalVertexBuffer() {
 				vertex->p.z = poly.v[0].p.z;
 				vertex->color = poly.v[0].color;
 				vertex->uv = poly.v[0].uv + texture->hd;
+				fillLighting(*vertex, poly, 0);
 				vertex++;
 				poly.uslInd[0] = index++;
 				
@@ -1150,6 +1178,7 @@ void ComputePortalVertexBuffer() {
 				vertex->p.z = poly.v[1].p.z;
 				vertex->color = poly.v[1].color;
 				vertex->uv = poly.v[1].uv + texture->hd;
+				fillLighting(*vertex, poly, 1);
 				vertex++;
 				poly.uslInd[1] = index++;
 				
@@ -1158,6 +1187,7 @@ void ComputePortalVertexBuffer() {
 				vertex->p.z = poly.v[2].p.z;
 				vertex->color = poly.v[2].color;
 				vertex->uv = poly.v[2].uv + texture->hd;
+				fillLighting(*vertex, poly, 2);
 				vertex++;
 				poly.uslInd[2] = index++;
 				
@@ -1167,8 +1197,27 @@ void ComputePortalVertexBuffer() {
 					vertex->p.z = poly.v[3].p.z;
 					vertex->color = poly.v[3].color;
 					vertex->uv = poly.v[3].uv + texture->hd;
+					fillLighting(*vertex, poly, 3);
 					vertex++;
 					poly.uslInd[3] = index++;
+				}
+			}
+			
+			for(const EP_DATA & epd : room->epdata) {
+				const EERIEPOLY & poly = g_tiles->get(epd.tile).polygons()[epd.idx];
+				corners::Patch * patch = (poly.tex == texture) ? corners::patchOf(poly) : nullptr;
+				if(!patch) {
+					continue;
+				}
+				patch->first = index;
+				patch->room = roomIndex;
+				patch->tile = epd.tile;
+				for(size_t i = 0; i < patch->vertices.size(); i++) {
+					corners::fill(*vertex, *patch, i);
+					room->boundsMin = glm::min(room->boundsMin, vertex->p);
+					room->boundsMax = glm::max(room->boundsMax, vertex->p);
+					vertex++;
+					index++;
 				}
 			}
 			
@@ -1194,6 +1243,10 @@ void ComputePortalVertexBuffer() {
 			m.indexCounts[BatchBucket_Multiplicative] = 0;
 			m.indexCounts[BatchBucket_Additive] = 0;
 			m.indexCounts[BatchBucket_Subtractive] = 0;
+			
+			if(index > 65535) {
+				LogWarning << "Too many vertices for texture " << texture->m_texName << " in room " << roomIndex;
+			}
 			
 			if(   info.opaque > 65535
 			   || info.blended > 65535

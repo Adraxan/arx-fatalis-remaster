@@ -59,6 +59,9 @@ inline void setVertexArray(OpenGLRenderer * renderer, const TexturedVertex * ver
 		return;
 	}
 	
+	glDisableClientState(GL_NORMAL_ARRAY);
+	glDisableClientState(GL_SECONDARY_COLOR_ARRAY);
+	
 	glVertexPointer(4, GL_FLOAT, sizeof(*vertices), &vertices->p);
 	
 	if(renderer->hasVertexFogCoordinate()) {
@@ -80,6 +83,11 @@ inline void setVertexArray(OpenGLRenderer * renderer, const SMY_VERTEX * vertice
 		return;
 	}
 	
+	glEnableClientState(GL_NORMAL_ARRAY);
+	glNormalPointer(GL_FLOAT, sizeof(*vertices), &vertices->normal);
+	glEnableClientState(GL_SECONDARY_COLOR_ARRAY);
+	glSecondaryColorPointer(3, GL_UNSIGNED_BYTE, sizeof(*vertices), &vertices->baked);
+	
 	glVertexPointer(3, GL_FLOAT, sizeof(*vertices), &vertices->p.x);
 	
 	if(renderer->hasVertexFogCoordinate()) {
@@ -97,6 +105,9 @@ inline void setVertexArray(OpenGLRenderer * renderer, const SMY_VERTEX3 * vertic
 	if(!switchVertexArray(GL_SMY_VERTEX3, ref, 3)) {
 		return;
 	}
+	
+	glDisableClientState(GL_NORMAL_ARRAY);
+	glDisableClientState(GL_SECONDARY_COLOR_ARRAY);
 	
 	glVertexPointer(3, GL_FLOAT, sizeof(*vertices), &vertices->p.x);
 	

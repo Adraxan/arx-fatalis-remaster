@@ -89,6 +89,10 @@ struct Room {
 	std::vector<unsigned short> indexBuffer;
 	std::unique_ptr<VertexBuffer<SMY_VERTEX>> pVertexBuffer;
 	std::vector<TextureContainer *> ppTextureContainer;
+	Vec3f boundsMin = Vec3f(0.f);
+	Vec3f boundsMax = Vec3f(0.f);
+	int lavaStart = -1; // Arx remaster: place of its corners in the buffer of the lava light, -1 if there is none
+	int bounceStart = -1; // the same for the light that comes back from walls around flames
 	
 };
 

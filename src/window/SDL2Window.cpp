@@ -792,6 +792,11 @@ void SDL2Window::processEvents(bool waitForEvent) {
 						} else {
 							// SDL regrettably sends resize events when a fullscreen window
 							// is minimized - we'll have none of that!
+							// Tiling window managers can however really resize a fullscreen window
+							bool minimized = (SDL_GetWindowFlags(m_window) & SDL_WINDOW_MINIMIZED) != 0;
+							if(newSize != m_mode.resolution && !minimized && newSize.x > 1 && newSize.y > 1) {
+								updateSize();
+							}
 						}
 						break;
 					}

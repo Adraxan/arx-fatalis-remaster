@@ -383,6 +383,8 @@ public:
 	
 	std::unique_ptr<PakFileHandle> open() const override;
 	
+	bool source(fs::path & path) const override { path = m_path; return true; }
+	
 };
 
 class PlainFileHandle : public PakFileHandle {

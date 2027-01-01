@@ -46,6 +46,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 
 #include "graphics/effects/Decal.h"
 
+#include <algorithm>
 #include <array>
 #include <type_traits>
 
@@ -64,10 +65,12 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "graphics/Draw.h"
 #include "graphics/GlobalFog.h"
 #include "graphics/Math.h"
+#include "graphics/data/CornerStones.h"
 #include "graphics/data/Mesh.h"
 #include "graphics/particle/ParticleEffects.h"
 #include "graphics/particle/ParticleTextures.h"
 #include "graphics/texture/TextureStage.h"
+#include "graphics/opengl/PostProcess.h"
 #include "platform/profiler/Profiler.h"
 
 #include "scene/Light.h"
@@ -325,8 +328,14 @@ void PolyBoomDraw() {
 			
 			case BloodDecal: {
 				
-				ColorRGBA color = Color4f(decal.rgb * t, glm::clamp(t * 1.5f, 0.f, 1.f)).toRGBA();
 				for(size_t i = 0; i < nbvert; i++) {
+					// Arx remaster: blood is only as bright as the floor below it
+					float light = 1.f;
+					if(postprocess::splitPosition() < 1.f && !player.m_improve) {
+						Color4f floor = Color4f::fromRGBA(decal.polygon->color[i]);
+						light = glm::clamp(0.25f + 0.9f * std::max(floor.r, std::max(floor.g, floor.b)), 0.25f, 0.8f);
+					}
+					ColorRGBA color = Color4f(decal.rgb * (t * light), glm::clamp(t * 1.5f, 0.f, 1.f)).toRGBA();
 					vertices[i].p = decal.polygon->v[i].p;
 					vertices[i].uv = (decal.uv[i] - 0.5f) * std::max(1.f, t * 2.f - 0.5f) + 0.5f;
 					vertices[i].color = color;
@@ -365,6 +374,35 @@ void PolyBoomDraw() {
 		}
 		
 		mat.setTexture(decal.material);
+		
+		if(const corners::Patch * patch = corners::enabled() ? corners::patchOf(*decal.polygon) : nullptr) {
+			// Arx remaster: on a worn corner the mark follows the stones
+			auto draw = [&](const std::vector<unsigned short> & list) {
+				for(size_t i = 0; i + 2 < list.size(); i += 3) {
+					std::array<TexturedVertexUntransformed, 3> part;
+					for(size_t k = 0; k < 3; k++) {
+						const corners::Vertex & v = patch->vertices[list[i + k]];
+						Vec2f uv(0.f);
+						Vec4f color(0.f);
+						const float sum = v.weights[0] + v.weights[1] + v.weights[2] + v.weights[3];
+						for(size_t j = 0; j < nbvert; j++) {
+							const Color4f c = Color4f::fromRGBA(vertices[j].color);
+							uv += vertices[j].uv * (v.weights[j] / sum);
+							color += Vec4f(c.r, c.g, c.b, c.a) * (v.weights[j] / sum);
+						}
+						color = glm::clamp(color, 0.f, 1.f);
+						part[k].p = v.pos;
+						part[k].uv = uv;
+						part[k].color = Color4f(color.x, color.y, color.z, color.w).toRGBA();
+					}
+					drawTriangle(mat, part.data());
+				}
+			};
+			draw(patch->wall);
+			draw(patch->stones[0]);
+			draw(patch->stones[1]);
+			continue;
+		}
 		
 		drawTriangle(mat, vertices.data());
 		if(nbvert == 4) {

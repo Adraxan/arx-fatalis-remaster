@@ -58,6 +58,8 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "graphics/Math.h"
 #include "graphics/Draw.h"
 #include "graphics/DrawLine.h"
+#include "graphics/opengl/BounceLight.h"
+#include "graphics/opengl/ShadowMap.h"
 
 #include "platform/profiler/Profiler.h"
 
@@ -120,6 +122,9 @@ void RecalcLight(EERIE_LIGHT * el) {
 }
 
 void EERIE_LIGHT_GlobalInit() {
+	
+	shadowmap::levelChanged();
+	bouncelight::levelChanged();
 	
 	for(EERIE_LIGHT & light : g_staticLights) {
 		if(EERIE_LIGHT * dynLight = lightHandleGet(light.m_ignitionLightHandle)) {

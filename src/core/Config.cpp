@@ -76,6 +76,7 @@ constexpr const std::string_view
 constexpr const int
 	refreshRate = 0,
 	levelOfDetail = 2,
+	remasterQuality = 2,
 	vsync = -1,
 	fpsLimit = -1,
 	maxAnisotropicFiltering = 9001,
@@ -211,6 +212,7 @@ constexpr const std::string_view
 	refreshRate = "refresh_rate",
 	fullscreen = "full_screen",
 	levelOfDetail = "others_details",
+	remasterQuality = "remaster_quality",
 	fogDistance = "fog",
 	gamma = "gamma",
 	vsync = "vsync",
@@ -470,6 +472,7 @@ bool Config::save() {
 	writer.writeKey(Key::refreshRate, int(video.mode.refresh));
 	writer.writeKey(Key::fullscreen, video.fullscreen);
 	writer.writeKey(Key::levelOfDetail, video.levelOfDetail);
+	writer.writeKey(Key::remasterQuality, video.remasterQuality);
 	writer.writeKey(Key::fogDistance, video.fogDistance);
 	writer.writeKey(Key::gamma, video.gamma);
 	writer.writeKey(Key::vsync, video.vsync);
@@ -599,6 +602,8 @@ bool Config::init(const fs::path & file) {
 	video.mode.refresh = reader.getKey(Section::Video, Key::refreshRate, Default::refreshRate);
 	video.fullscreen = reader.getKey(Section::Video, Key::fullscreen, Default::fullscreen);
 	video.levelOfDetail = reader.getKey(Section::Video, Key::levelOfDetail, Default::levelOfDetail);
+	int remasterQuality = reader.getKey(Section::Video, Key::remasterQuality, Default::remasterQuality);
+	video.remasterQuality = glm::clamp(remasterQuality, 0, 3);
 	video.fogDistance = reader.getKey(Section::Video, Key::fogDistance, Default::fogDistance);
 	video.gamma = reader.getKey(Section::Video, Key::gamma, Default::gamma);
 	int vsync = reader.getKey(Section::Video, Key::vsync, Default::vsync);

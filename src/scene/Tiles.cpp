@@ -21,6 +21,9 @@
 
 #include <algorithm>
 
+#include "graphics/opengl/BounceLight.h"
+#include "graphics/opengl/LavaLight.h"
+#include "graphics/opengl/ShadowMap.h"
 #include "graphics/data/Mesh.h"
 
 
@@ -38,6 +41,10 @@ bool TileData::isNearActiveTile(Vec3f pos, float extend) noexcept {
 }
 
 void TileData::clear() {
+	
+	shadowmap::levelChanged();
+	lavalight::levelChanged();
+	bouncelight::levelChanged();
 	
 	for(auto tile : tiles()) {
 		tile.data() = BackgroundTileData();

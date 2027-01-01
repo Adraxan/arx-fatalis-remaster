@@ -92,6 +92,17 @@ struct TexturedVertex {
 	
 };
 
+//! What is needed in addition to a TexturedVertex to light a model per pixel
+struct ModelLightVertex {
+	
+	Vec3f position = Vec3f(0.f);
+	float row = 0.f; // light list of this model, 0 = keep the vertex color
+	Vec3f normal = Vec3f(0.f);
+	
+	constexpr ModelLightVertex() arx_noexcept_default
+	
+};
+
 template <class Vertex>
 class VertexBuffer;
 
@@ -100,6 +111,8 @@ struct SMY_VERTEX {
 	Vec3f p = Vec3f(0.f);
 	ColorRGBA color;
 	Vec2f uv = Vec2f(0.f);
+	Vec3f normal = Vec3f(0.f);
+	ColorRGBA baked; // static light only, color also has the dynamic lights
 	
 	constexpr SMY_VERTEX() arx_noexcept_default
 	

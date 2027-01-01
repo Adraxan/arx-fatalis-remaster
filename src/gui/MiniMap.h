@@ -65,6 +65,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "util/HandleContainer.h"
 
 
+class Texture;
 class TextureContainer;
 struct SavedMiniMap;
 struct TileData;
@@ -173,9 +174,17 @@ private:
 	
 	Vec2f worldToMapPos(Vec3f pos, float zoom);
 	void drawBackground(MapLevel level, Rect boundaries, Vec2f start, float zoom,
-	                    float fadeBorder = 0.f, bool invColor = false, float alpha = 1.f);
-	void drawPlayer(float playerSize, Vec2f playerPos, bool alphaBlending);
-	void drawDetectedEntities(Vec2f start, float zoom);
+	                    float fadeBorder = 0.f, bool invColor = false, float alpha = 1.f,
+	                    Texture * paper = nullptr);
+	void drawPlayer(float playerSize, Vec2f playerPos, bool alphaBlending, bool onPaper = false);
+	void drawDetectedEntities(Vec2f start, float zoom, bool onPaper = false);
+	
+	//! Arx remaster: the level's map in the colours of the book, tinted by the stone of the current area
+	Texture * paperMap(MapLevel level);
+	void loadMapTexture(MapLevel level);
+	Texture * m_paper = nullptr;
+	AreaId m_paperArea;
+	MapLevel m_paperLevel;
 	
 	std::vector<TexturedVertex> m_mapVertices;
 	

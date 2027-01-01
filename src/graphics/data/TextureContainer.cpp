@@ -49,10 +49,15 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 
 #include <stddef.h>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <utility>
 
+#include <boost/algorithm/string/predicate.hpp>
+
+#include "graphics/ObjectLook.h"
 #include "graphics/Renderer.h"
+#include "graphics/opengl/PostProcess.h"
 #include "graphics/texture/Texture.h"
 
 #include "io/resource/ResourcePath.h"
@@ -103,7 +108,24 @@ TextureContainer::TextureContainer(res::path strName, TCFlags flags)
 
 TextureContainer::~TextureContainer() {
 	
+	// In either order: all textures of a level are deleted one by one
+	for(Look & look : m_looks) {
+		if(look.texture) {
+			look.texture->m_pTexture = nullptr;
+			look.texture->m_lookOf = nullptr;
+		}
+	}
+	if(m_lookOf) {
+		for(Look & look : m_lookOf->m_looks) {
+			if(look.texture == this) {
+				look.texture = nullptr;
+			}
+		}
+		m_pTexture = nullptr; // not ours
+	}
+	
 	delete m_pTexture;
+	delete m_remaster;
 	delete TextureHalo;
 		
 	// Remove the texture container from the global list
@@ -117,6 +139,12 @@ TextureContainer::~TextureContainer() {
 		}
 	}
 	
+}
+
+bool TextureContainer::s_forceOriginal = false;
+
+Texture * TextureContainer::currentTexture() const {
+	return (m_remaster && !s_forceOriginal && postprocess::splitPosition() < 1.f) ? m_remaster : m_pTexture;
 }
 
 bool TextureContainer::LoadFile(const res::path & strPathname) {
@@ -158,6 +186,35 @@ bool TextureContainer::LoadFile(const res::path & strPathname) {
 		return false;
 	}
 	
+	delete m_remaster, m_remaster = nullptr;
+	res::path remasterPath = res::path("remaster") / strPathname;
+	if(g_resources->getFile(remasterPath.append(".png"))) {
+		// The original decides what is see-through: only there alpha means holes, otherwise the relief of the surface
+		Texture::TextureFlags ours = flags & ~Texture::TextureFlags(Texture::ApplyColorKey);
+		// Interface pictures and item icons are flat, and compressing them would bring back the blocks we took out
+		bool flat = strPathname.string().rfind("graph/interface/", 0) == 0
+		            || strPathname.string().find("[icon]") != std::string::npos;
+		if(!flat) {
+			ours |= Texture::Compress;
+			if(!m_pTexture->hasAlpha()) {
+				ours |= Texture::AlphaIsHeight;
+			}
+		} else {
+			ours |= Texture::HasMipmaps; // they are finer than they are drawn
+		}
+		m_remaster = GRenderer->createTexture();
+		if(m_remaster && !m_remaster->create(remasterPath, ours)) {
+			LogWarning << "Could not load " << remasterPath << ", using the original";
+			delete m_remaster, m_remaster = nullptr;
+		}
+	}
+	
+	for(Look & look : m_looks) {
+		if(look.texture) {
+			look.texture->m_pTexture = m_pTexture;
+		}
+	}
+	
 	m_size = m_pTexture->getSize();
 	
 	Vec2f storedSize = Vec2f(m_pTexture->getStoredSize());
@@ -165,6 +222,73 @@ bool TextureContainer::LoadFile(const res::path & strPathname) {
 	hd = Vec2f(.5f, .5f) / storedSize;
 	
 	return true;
+}
+
+void TextureContainer::findLooks() {
+	
+	const res::path path = res::path("remaster") / m_texName;
+	PakDirectory * directory = m_remaster ? g_resources->getDirectory(path.parent()) : nullptr;
+	if(!directory) {
+		return;
+	}
+	
+	const std::string prefix = std::string(path.filename()) + '~';
+	for(const auto & file : directory->files()) {
+		std::string_view name = file.name;
+		if(!boost::starts_with(name, prefix) || !boost::ends_with(name, ".png")) {
+			continue;
+		}
+		name = name.substr(prefix.size(), name.size() - prefix.size() - 4);
+		Look look;
+		if(size_t split = name.find('~'); split != std::string_view::npos) {
+			look.model = name.substr(0, split);
+			name = name.substr(split + 1);
+		}
+		look.name = name;
+		look.file = path.parent() / file.name;
+		look.texture = nullptr;
+		m_looks.push_back(std::move(look));
+	}
+	
+}
+
+TextureContainer * TextureContainer::look(size_t index) {
+	
+	Look & look = m_looks[index];
+	if(look.texture) {
+		return look.texture;
+	}
+	if(look.file.empty()) {
+		return this;
+	}
+	
+	// Same rules as for the normal version in LoadFile()
+	Texture::TextureFlags flags = Texture::Compress;
+	if(!(m_dwFlags & NoMipmap)) {
+		flags |= Texture::HasMipmaps;
+	}
+	if(!m_pTexture->hasAlpha()) {
+		flags |= Texture::AlphaIsHeight;
+	}
+	std::unique_ptr<Texture> image(GRenderer->createTexture());
+	if(!image || !image->create(look.file, flags)) {
+		LogWarning << "Could not load " << look.file << ", using the normal look";
+		look.file.clear(); // try only once
+		return this;
+	}
+	
+	look.texture = new TextureContainer(m_texName.string() + '~' + look.model + '~' + look.name, m_dwFlags);
+	look.texture->systemflags = systemflags;
+	look.texture->userflags = userflags;
+	look.texture->m_pTexture = m_pTexture;
+	look.texture->m_remaster = image.release();
+	look.texture->m_size = m_size;
+	look.texture->uv = uv;
+	look.texture->hd = hd;
+	look.texture->m_lookOf = this;
+	look.texture->m_lookShine = objectlook::shine(look.name);
+	
+	return look.texture;
 }
 
 TextureContainer * TextureContainer::Load(const res::path & name, TCFlags flags) {
@@ -195,6 +319,8 @@ TextureContainer * TextureContainer::Load(const res::path & name, TCFlags flags)
 	}
 	
 	MakeUserFlag(newTexture);
+	
+	newTexture->findLooks();
 	
 	return newTexture;
 }
@@ -279,5 +405,47 @@ void TextureContainer::DeleteAll(TCFlags flag) {
 		}
 		pCurrentTexture = pNextTexture;
 	}
+	
+}
+
+static void findOurTextures(PakDirectory & directory, const res::path & path, std::vector<res::path> & result) {
+	for(const auto & file : directory.files()) {
+		std::string_view name = file.name;
+		if(boost::ends_with(name, ".png") && name.find('~') == std::string_view::npos) {
+			result.push_back(path / std::string(name.substr(0, name.size() - 4)));
+		}
+	}
+	for(auto dir : directory.dirs()) {
+		findOurTextures(dir.entry, path / dir.name, result);
+	}
+}
+
+void TextureContainer::FillCache() {
+	
+	std::vector<res::path> names;
+	if(PakDirectory * directory = g_resources->getDirectory("remaster")) {
+		findOurTextures(*directory, res::path(), names);
+	}
+	
+	size_t done = 0;
+	for(const res::path & name : names) {
+		const bool loaded = Find(name) != nullptr;
+		TextureContainer * texture = Load(name);
+		if(!texture) {
+			continue;
+		}
+		done++;
+		for(size_t i = 0; i < texture->m_looks.size(); i++) {
+			TextureContainer * look = texture->look(i);
+			if(look != texture && !loaded) {
+				delete look;
+			}
+		}
+		if(!loaded) {
+			delete texture;
+		}
+	}
+	
+	LogInfo << "Texture cache: loaded " << done << " of " << names.size() << " textures";
 	
 }

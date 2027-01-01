@@ -58,6 +58,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #define ARX_GRAPHICS_DATA_TEXTURECONTAINER_H
 
 #include <stddef.h>
+#include <string>
 #include <vector>
 #include <map>
 
@@ -88,6 +89,10 @@ struct SMY_ARXMAT {
 	u32 vertexCount;
 	util::HandleArray<BatchBucket, u32, 5> indexOffsets;
 	util::HandleArray<BatchBucket, u32, 5> indexCounts;
+	
+	// Arx remaster: the last opaque indices in split screen, first the original and then the worn corners
+	u32 straightCorners = 0;
+	u32 wornCorners = 0;
 	
 };
 
@@ -140,6 +145,9 @@ public:
 	
 	static void DeleteAll(TCFlags flag = TCFlags::all());
 	
+	//! Load every texture of ours once so that all of them are in the texture cache
+	static void FillCache();
+	
 	/*!
 	 * Create a texture to display a glowing halo around a transparent texture
 	 * TODO Rewrite this feature using shaders instead of hacking a texture effect
@@ -159,7 +167,14 @@ public:
 
 	bool LoadFile(const res::path & strPathname);
 	
+	//! Find out which looks there are
+	void findLooks();
+	
+	//! Get a look, loads its image the first time. This texture itself if that fails.
+	TextureContainer * look(size_t index);
+	
 	const res::path m_texName; // Name of texture
+	mutable signed char m_lifeless = -1; // Arx remaster: see scenery::lifeless(), -1 = not known yet
 	
 	Vec2i m_size;
 	Vec2i size() const { return m_size; }
@@ -168,6 +183,28 @@ public:
 	u32 userflags;
 	
 	Texture * m_pTexture; // Diffuse
+	Texture * m_remaster = nullptr; // Our detailed version, loaded from "remaster/<name>.png" if there is one
+	
+	/*!
+	 * Other looks of our version, from "remaster/<name>~<look>.png" or, for one model only,
+	 * "remaster/<name>~<model>~<look>.png". They are containers of their own so that they are batched like
+	 * every texture, but share the original image. Only objectlook::Choice hands them out.
+	 */
+	struct Look {
+		std::string model; //!< empty for all models
+		std::string name;
+		res::path file;
+		TextureContainer * texture; //!< nullptr until an object has this look, see look()
+	};
+	std::vector<Look> m_looks; // sorted by file name
+	TextureContainer * m_lookOf = nullptr; //!< set if this is itself a look: the texture it belongs to
+	float m_lookShine = 1.f; //!< looks can be duller than the normal version
+	
+	//! Set to draw the original textures even though our version is on (split screen)
+	static bool s_forceOriginal;
+	
+	//! The texture to draw with in the current graphics mode
+	Texture * currentTexture() const;
 	
 	/*!
 	 * End of the image in texture coordinates (image size divided by stored size).
@@ -183,6 +220,7 @@ public:
 	
 	util::HandleVector<RoomHandle, SMY_ARXMAT> m_roomBatches;
 	std::vector<TexturedVertex> m_modelBatch[5];
+	std::vector<ModelLightVertex> m_modelLight; // belongs to m_modelBatch[BatchBucket_Opaque]
 	
 };
 

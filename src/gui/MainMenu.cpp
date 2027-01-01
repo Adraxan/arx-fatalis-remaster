@@ -19,6 +19,7 @@
 
 #include "gui/MainMenu.h"
 
+#include <cstdlib>
 #include <algorithm>
 #include <functional>
 #include <iomanip>
@@ -722,6 +723,20 @@ public:
 		}
 		
 		addCenter(std::make_unique<Spacer>(hFontMenu->getLineHeight() / 2));
+		
+		{
+			std::string_view label = getLocalised("system_menus_options_video_remaster_quality", "Remaster quality");
+			auto cb = std::make_unique<CycleTextWidget>(sliderSize(), hFontMenu, label);
+			cb->valueChanged = [](int pos, std::string_view /* string */) noexcept {
+				config.video.remasterQuality = pos;
+			};
+			cb->addEntry(getLocalised("system_menus_options_video_remaster_quality_low", "Low"));
+			cb->addEntry(getLocalised("system_menus_options_video_remaster_quality_medium", "Medium"));
+			cb->addEntry(getLocalised("system_menus_options_video_remaster_quality_high", "High"));
+			cb->addEntry(getLocalised("system_menus_options_video_remaster_quality_ultra", "Ultra"));
+			cb->setValue(config.video.remasterQuality);
+			addCenter(std::move(cb));
+		}
 		
 		{
 			std::string_view label = getLocalised("system_menus_options_video_vsync");
@@ -1926,6 +1941,13 @@ void MainMenu::init() {
 }
 
 void MainMenu::update() {
+	
+	// Arx remaster: open this page for a picture, see remaster/tools/menu.sh
+	static const char * testPage = std::getenv("ARX_TEST_MENU");
+	static int testFrames = 0;
+	if(testPage && ++testFrames == 10) { // later than the pages the game itself asks for at the start
+		requestPage(MENUSTATE(std::atoi(testPage)));
+	}
 	
 	if(m_resumeGame) {
 		m_resumeGame->setEnabled(g_canResumeGame || !savegames.empty());

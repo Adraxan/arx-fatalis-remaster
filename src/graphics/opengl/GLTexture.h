@@ -20,6 +20,9 @@
 #ifndef ARX_GRAPHICS_OPENGL_GLTEXTURE_H
 #define ARX_GRAPHICS_OPENGL_GLTEXTURE_H
 
+#include <string>
+#include <vector>
+
 #include <boost/intrusive/list_hook.hpp>
 
 #include "graphics/opengl/OpenGLUtil.h"
@@ -45,9 +48,27 @@ public:
 	
 	void apply(GLTextureStage * stage);
 	
+	GLuint id() const { return tex; }
+	
+	//! Reads a small version with one channel back, at most this large. Slow, only for loading.
+	void readGray(int limit, std::vector<unsigned char> & data, int & width, int & height) const;
+	
 	void updateMaxAnisotropy();
 	
+protected:
+	
+	bool restoreCached() override;
+	void storeCached() override;
+	
 private:
+	
+	//! Settings for the texture cache
+	u32 cacheSettings() const;
+	
+	//! \return false if this is not one complete chain of compressed levels
+	bool readCompressed(GLint internal, size_t block, std::string & data) const;
+	
+	void uploadCompressed(GLint internal, size_t block, const char * & data);
 	
 	OpenGLRenderer * renderer;
 	

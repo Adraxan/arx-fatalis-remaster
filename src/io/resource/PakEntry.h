@@ -27,6 +27,7 @@
 
 #include "util/Range.h"
 
+namespace fs { class path; }
 namespace res { class path; }
 
 class PakFileHandle;
@@ -47,6 +48,9 @@ public:
 	PakFile & operator=(const PakFile &) = delete;
 	
 	PakFile * alternative() const { return m_alternative.get(); }
+	
+	//! The file on disk if this is a plain file and not part of an archive
+	virtual bool source(fs::path & path) const { ARX_UNUSED(path); return false; }
 	
 	[[nodiscard]] virtual std::string read() const = 0;
 	

@@ -22,6 +22,8 @@
 
 #include <stddef.h>
 
+#include <memory>
+
 #include "graphics/image/Image.h"
 #include "io/resource/ResourcePath.h"
 #include "math/Vector.h"
@@ -35,6 +37,8 @@ public:
 		HasMipmaps    = 1 << 0,
 		ApplyColorKey = 1 << 1,
 		Intensity     = 1 << 2,
+		AlphaIsHeight = 1 << 3, //!< Not see-through: alpha is loaded into a texture of its own, see height()
+		Compress      = 1 << 4, //!< Our texture: stored compressed if it is large
 	};
 	DECLARE_FLAGS(TextureFlag, TextureFlags)
 	
@@ -61,6 +65,9 @@ public:
 	Image & getImage() { return m_image; }
 	const res::path & getFileName() const { return m_filename; }
 	
+	//! How far each pixel stands out of the surface, nullptr if the texture is flat
+	Texture * height() const { return m_height.get(); }
+	
 	bool hasColorKey() { return (m_flags & ApplyColorKey) && hasAlpha() && !getFileName().empty(); }
 	
 protected:
@@ -74,6 +81,14 @@ protected:
 	
 	virtual bool create() = 0;
 	
+	//! Load the compressed version of the file instead, \return false if there is none
+	virtual bool restoreCached() { return false; }
+	
+	//! Keep the compressed version of the file that was just uploaded
+	virtual void storeCached() { }
+	
+	void splitHeight();
+	
 	Image::Format m_format;
 	TextureFlags m_flags;
 	
@@ -82,6 +97,7 @@ protected:
 	
 	Image m_image;
 	res::path m_filename;
+	std::unique_ptr<Texture> m_height;
 	
 };
 

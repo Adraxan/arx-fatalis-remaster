@@ -90,6 +90,9 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "scene/Interactive.h"
 #include "scene/LevelFormat.h"
 #include "scene/Light.h"
+#include "scene/SmallLife.h"
+#include "scene/SmallPlants.h"
+#include "scene/SmallSparks.h"
 #include "scene/Tiles.h"
 
 #include "util/Range.h"
@@ -513,6 +516,10 @@ bool DanaeLoadLevel(AreaId area, bool loadEntities) {
 }
 
 void DanaeClearLevel() {
+	
+	smalllife::reset();
+	smallplants::reset();
+	smallsparks::reset();
 	
 	g_playerBook.forcePage(BOOKMODE_STATS);
 	g_miniMap.reset();

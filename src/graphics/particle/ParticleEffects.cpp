@@ -46,6 +46,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 
 #include "graphics/particle/ParticleEffects.h"
 
+#include <cstdlib>
 #include <algorithm>
 #include <chrono>
 
@@ -73,6 +74,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "graphics/data/TextureContainer.h"
 #include "graphics/effects/Decal.h"
 #include "graphics/effects/SpellEffects.h"
+#include "graphics/opengl/PostProcess.h"
 #include "graphics/particle/MagicFlare.h"
 #include "graphics/particle/ParticleTextures.h"
 
@@ -408,7 +410,10 @@ void ManageTorch() {
 	
 	EERIE_LIGHT * el = lightHandleGet(torchLightHandle);
 	
-	if(player.torch) {
+	// Arx remaster: carry a light without a torch for test pictures
+	static const bool testTorch = std::getenv("ARX_TEST_TORCH") != nullptr;
+	
+	if(player.torch || testTorch) {
 		
 		float rr = Random::getf();
 		el->pos = player.pos;
@@ -860,6 +865,10 @@ void ARX_PARTICLES_Update()  {
 		
 		if(part->m_flags & PARTICLE_SUB2) {
 			mat.setBlendType(RenderMaterial::Subtractive2);
+			if(postprocess::splitPosition() < 1.f && !player.m_improve) {
+				// Arx remaster: drops of blood don't glow in the dark
+				color = Color(part->rgb * (r * 0.5f));
+			}
 			color.a = Color::Traits::convert(r * 1.5f);
 		} else if(part->m_flags & SUBSTRACT) {
 			mat.setBlendType(RenderMaterial::Subtractive);

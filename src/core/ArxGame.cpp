@@ -43,6 +43,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 
 #include "core/ArxGame.h"
 
+#include <cstdlib>
 #include <stddef.h>
 #include <cstdio>
 #include <cstring>
@@ -89,6 +90,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "graphics/Color.h"
 #include "graphics/Draw.h"
 #include "graphics/DrawDebug.h"
+#include "graphics/FpsTest.h"
 #include "graphics/GlobalFog.h"
 #include "graphics/GraphicsTypes.h"
 #include "graphics/Math.h"
@@ -102,6 +104,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "graphics/effects/LightFlare.h"
 #include "graphics/font/Font.h"
 #include "graphics/opengl/GLDebug.h"
+#include "graphics/opengl/PostProcess.h"
 #include "graphics/particle/ParticleEffects.h"
 #include "graphics/particle/ParticleManager.h"
 #include "graphics/particle/MagicFlare.h"
@@ -111,6 +114,7 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "gui/Console.h"
 #include "gui/Cursor.h"
 #include "gui/Hud.h"
+#include "gui/book/Book.h"
 #include "gui/Interface.h"
 #include "gui/LoadLevelScreen.h"
 #include "gui/Logo.h"
@@ -181,6 +185,30 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 InfoPanels g_debugInfo = InfoPanelNone;
 
 extern bool START_NEW_QUEST;
+
+//! When to hide the text that names the current graphics mode (F8)
+static PlatformInstant g_modeLabelEnd = 0;
+
+static void drawModeLabel() {
+	static const bool always = std::getenv("ARX_TEST_LABEL") != nullptr;
+	if(!always && g_platformTime.frameStart() >= g_modeLabelEnd) {
+		return;
+	}
+	auto draw = [](float x, std::string_view text) {
+		Vec2f pos(float(g_size.width()) * x, float(g_size.height()) * 0.12f);
+		UNICODE_ARXDrawTextCenter(hFontMenu, pos + Vec2f(2.f), text, Color::black);
+		UNICODE_ARXDrawTextCenter(hFontMenu, pos, text, Color(232, 204, 142));
+	};
+	float split = postprocess::splitPosition();
+	if(split <= 0.f) {
+		draw(0.5f, "Remaster");
+	} else if(split >= 1.f) {
+		draw(0.5f, "Original");
+	} else {
+		draw(0.25f, "Original");
+		draw(0.75f, "Remaster");
+	}
+}
 SavegameHandle LOADQUEST_SLOT = SavegameHandle(); // OH NO, ANOTHER GLOBAL! - TEMP PATCH TO CLEAN CODE FLOW
 static fs::path g_saveToLoad;
 
@@ -594,7 +622,7 @@ static bool HandleGameFlowTransitions() {
 		return false;
 	}
 
-	if(GInput->isAnyKeyPressed()) {
+	if(GInput->isAnyKeyPressed() || std::getenv("ARX_TEST_MENU")) {
 		ARXmenu.requestMode(Mode_MainMenu);
 		ARX_MENU_Launch(false);
 		GameFlow::setTransition(GameFlow::InGame);
@@ -1126,6 +1154,14 @@ void ArxGame::doFrame() {
 	
 	ARX_PROFILE_FUNC();
 	
+	// Arx remaster: a tool run that only prepares the texture cache
+	static const bool fillTextureCache = std::getenv("ARX_TEXTURE_CACHE_FILL") != nullptr;
+	if(fillTextureCache) {
+		TextureContainer::FillCache();
+		quit();
+		return;
+	}
+	
 	updateTime();
 
 	updateInput();
@@ -1145,6 +1181,13 @@ void ArxGame::doFrame() {
 	}
 
 	// Clicked on New Quest ? (TODO:need certainly to be moved somewhere else...)
+	static bool testNewQuest = std::getenv("ARX_TEST_NEWQUEST") != nullptr;
+	if(testNewQuest) {
+		// Arx remaster: jump straight to the opening cutscene for automatic test pictures
+		testNewQuest = false;
+		ARXmenu.requestMode(Mode_InGame);
+		START_NEW_QUEST = true;
+	}
 	if(START_NEW_QUEST) {
 		LogDebug("start quest");
 		DANAE_StartNewQuest();
@@ -1212,12 +1255,82 @@ void ArxGame::doFrame() {
 		levelInit();
 	} else {
 		cinematicLaunchWaiting();
+		// ARX_TEST_MENU: take the picture of the main menu instead of the game
+		static const bool testMenu = std::getenv("ARX_TEST_MENU") != nullptr;
+		bool measure = ARXmenu.mode() == (testMenu ? Mode_MainMenu : Mode_InGame);
+		if(measure) {
+			fpstest::beginFrame();
+		}
+		// ARX_TEST_UI=book,spells,map,quests,inv,give:<item class>: open these for a picture of the interface
+		static const char * testUi = std::getenv("ARX_TEST_UI");
+		static int testFrames = 0;
+		if(testUi && measure && ++testFrames == 20) {
+			std::string list = testUi;
+			for(size_t begin = 0; begin < list.size();) {
+				size_t end = std::min(list.find(',', begin), list.size());
+				std::string word = list.substr(begin, end - begin);
+				begin = end + 1;
+				if(word == "book") {
+					g_playerBook.openPage(BOOKMODE_STATS);
+				} else if(word == "spells" || word == "map" || word == "quests") {
+					g_playerBook.openPage(BOOKMODE_STATS);
+					if(word == "quests") {
+						g_playerQuestLogEntries.clear(); // no story text in a picture
+					}
+					// forced: the spell page is shut until a rune is known
+					g_playerBook.forcePage(word == "spells" ? BOOKMODE_SPELLS
+					                       : word == "map" ? BOOKMODE_MINIMAP : BOOKMODE_QUESTS);
+				} else if(word == "inv") {
+					TRUE_PLAYER_MOUSELOOK_ON = false; // otherwise the game shuts the inventory again
+					player.Interface |= INTER_INVENTORYALL;
+					g_playerInventoryHud.resetPos();
+				} else if(word.compare(0, 5, "give:") == 0) {
+					if(Entity * item = AddItem(res::path(word.substr(5)))) {
+						item->scriptload = 1; // never part of a save
+						giveToPlayer(item);
+					}
+				}
+			}
+		}
 		render();
+		if(measure && fpstest::endFrame(g_size.size())) {
+			quit();
+		}
 		m_MainWindow->showFrame();
 	}
 }
 
 void ArxGame::updateFirstPersonCamera() {
+	
+	// Arx remaster: look in a fixed direction for automatic test pictures
+	static const char * const testYaw = std::getenv("ARX_TEST_YAW");
+	if(testYaw) {
+		float yaw = 0.f;
+		float pitch = 0.f;
+		int count = std::sscanf(testYaw, "%f,%f", &yaw, &pitch);
+		player.desiredangle.setYaw(yaw);
+		player.angle.setYaw(yaw);
+		if(count == 2) {
+			player.desiredangle.setPitch(pitch);
+			player.angle.setPitch(pitch);
+		}
+	}
+	// Turn or walk in circles to look for jumps in the light
+	static const char * const testTurn = std::getenv("ARX_TEST_TURN");
+	if(testTurn) {
+		player.desiredangle.setYaw(MAKEANGLE(float(toMsi(g_gameTime.now()) % 3600000) * 0.001f * float(std::atof(testTurn))));
+		player.angle.setYaw(player.desiredangle.getYaw());
+	}
+	static const char * const testPos = std::getenv("ARX_TEST_POS");
+	static bool testMoved = false;
+	if(testPos && !testMoved && g_gameTime.now() > GameInstant(0) + 1s) {
+		testMoved = true;
+		Vec3f pos(0.f);
+		if(std::sscanf(testPos, "%f,%f,%f", &pos.x, &pos.y, &pos.z) == 3) {
+			player.pos = pos;
+			player.physics.cyl.origin = player.basePosition();
+		}
+	}
 	
 	arx_assert(entities.player());
 	
@@ -1307,6 +1420,8 @@ void ArxGame::updateFirstPersonCamera() {
 		g_playerCameraStablePos = g_playerCamera.m_pos = (g_playerCamera.m_pos + targetPos) * 0.5f;
 		g_playerCamera.angle = interpolate(g_playerCamera.angle, targetAngle, 0.1f);
 	}
+	
+	fpstest::moveCamera(g_playerCamera.m_pos, g_playerCamera.angle); // Arx remaster: test sequences
 	
 }
 
@@ -1570,6 +1685,11 @@ void ArxGame::updateInput() {
 			g_debugInfo = InfoPanelNone;
 	}
 	
+	if(GInput->isKeyPressedNowPressed(Keyboard::Key_F8)) {
+		postprocess::cycleMode();
+		g_modeLabelEnd = g_platformTime.frameStart() + 3s;
+	}
+	
 	if(GInput->isKeyPressedNowPressed(Keyboard::Key_F10)) {
 		GetSnapShot();
 	}
@@ -1797,6 +1917,8 @@ void ArxGame::renderLevel() {
 	
 	drawDebugRender();
 
+	postprocess::captureSolid(g_size.size());
+	
 	// Begin Particles
 	g_particleManager.Render();
 	
@@ -1835,7 +1957,10 @@ void ArxGame::renderLevel() {
 	GRenderer->SetFogColor(g_fogColor);
 	
 	GRenderer->SetAntialiasing(false);
-
+	
+	// Arx remaster: atmosphere, before anything belonging to the interface is drawn
+	postprocess::apply(g_size.size(), g_preparedCamera.m_viewToClip, g_preparedCamera.m_viewToWorld);
+	
 	updateLightFlares();
 	renderLightFlares();
 	
@@ -1844,6 +1969,15 @@ void ArxGame::renderLevel() {
 
 	// INTERFACE
 	g_renderBatcher.clear();
+	
+	// ARX_TEST_HUD=off: pictures of the view alone
+	static const char * const testHud = std::getenv("ARX_TEST_HUD");
+	if(testHud && std::string_view(testHud) == "off") {
+		GRenderer->Clear(Renderer::DepthBuffer);
+		GRenderer->SetScissor(Rect());
+		ARX_SPEECH_Update();
+		return;
+	}
 	
 	// Draw game interface if needed
 	if(ARXmenu.mode() == Mode_InGame && !cinematicBorder.isActive()) {
@@ -1879,6 +2013,8 @@ void ArxGame::renderLevel() {
 	}
 	
 	ARX_INTERFACE_RenderCursor(false);
+	
+	drawModeLabel();
 	
 	CheatDrawText();
 

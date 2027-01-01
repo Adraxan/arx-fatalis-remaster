@@ -19,10 +19,15 @@
 
 #include "graphics/opengl/GLTexture.h"
 
+#include <cstdlib>
+#include <string_view>
+
+#include "core/Config.h"
 #include "graphics/Math.h"
 #include "graphics/opengl/GLTextureStage.h"
 #include "graphics/opengl/OpenGLRenderer.h"
 #include "graphics/opengl/OpenGLUtil.h"
+#include "graphics/opengl/TextureCache.h"
 #include "io/fs/FilePath.h" // TODO remove
 
 
@@ -55,6 +60,192 @@ bool GLTexture::create() {
 	isNPOT = (getSize() != nextPowerOfTwo);
 	
 	return (tex != GL_NONE);
+}
+
+//! ARX_TEXTURE_COMPRESSION: bc7 (the default), dxt or off
+static std::string_view compressionMode() {
+	static const std::string_view mode = [] {
+		const char * value = std::getenv("ARX_TEXTURE_COMPRESSION");
+		return std::string_view(value && *value ? value : "bc7");
+	}();
+	return mode;
+}
+
+//! BC7 colour and BC4 height, which is what the texture cache holds
+static bool hasBlockCompression() {
+	static const bool available = epoxy_has_gl_extension("GL_ARB_texture_compression_bptc")
+	                              && epoxy_has_gl_extension("GL_ARB_texture_compression_rgtc");
+	return compressionMode() == "bc7" && available;
+}
+
+//! Our large textures take a quarter of the memory or less, the others stay as they are
+static GLint compressedFormat(GLenum format, GLint uncompressed) {
+	
+	static const bool s3tc = epoxy_has_gl_extension("GL_EXT_texture_compression_s3tc");
+	static const bool rgtc = epoxy_has_gl_extension("GL_ARB_texture_compression_rgtc");
+	
+	const std::string_view mode = compressionMode();
+	if(mode == "off" || (mode == "bc7" && !hasBlockCompression())) {
+		return uncompressed;
+	}
+	
+	if(format == GL_RGB || format == GL_BGR || format == GL_RGBA || format == GL_BGRA) {
+		if(mode == "bc7") {
+			return GL_COMPRESSED_RGBA_BPTC_UNORM_ARB;
+		}
+		if(s3tc) {
+			return (format == GL_RGB || format == GL_BGR) ? GL_COMPRESSED_RGB_S3TC_DXT1_EXT
+			                                              : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
+		}
+	} else if(format == GL_LUMINANCE && rgtc) {
+		return GL_COMPRESSED_RED_RGTC1;
+	}
+	
+	return uncompressed;
+}
+
+u32 GLTexture::cacheSettings() const {
+	return u32(m_flags & (TextureFlags(HasMipmaps) | ApplyColorKey | Intensity | AlphaIsHeight))
+	       | u32(config.video.colorkeyAntialiasing ? 1u << 8 : 0u);
+}
+
+bool GLTexture::restoreCached() {
+	
+	if(!hasBlockCompression() || !hasMipmaps() || !renderer->hasTextureNPOT()) {
+		return false;
+	}
+	
+	texturecache::Entry entry;
+	if(!texturecache::load(m_filename, cacheSettings(), entry)) {
+		return false;
+	}
+	const char * data = entry.data.data();
+	
+	m_size = entry.size;
+	m_format = entry.alpha ? Image::Format_R8G8B8A8 : Image::Format_R8G8B8;
+	destroy();
+	if(!create()) {
+		return false;
+	}
+	uploadCompressed(GL_COMPRESSED_RGBA_BPTC_UNORM_ARB, texturecache::ColorBlock, data);
+	
+	if(!entry.height) {
+		m_height.reset();
+		return true;
+	}
+	if(!m_height) {
+		m_height.reset(renderer->createTexture());
+	}
+	GLTexture * relief = static_cast<GLTexture *>(m_height.get());
+	relief->m_filename.clear();
+	relief->m_flags = m_flags & (TextureFlags(HasMipmaps) | Compress);
+	relief->m_size = entry.size;
+	relief->m_format = Image::Format_L8;
+	relief->destroy();
+	if(!relief->create()) {
+		m_height.reset();
+		return true;
+	}
+	relief->uploadCompressed(GL_COMPRESSED_RED_RGTC1, texturecache::HeightBlock, data);
+	
+	return true;
+}
+
+void GLTexture::uploadCompressed(GLint internal, size_t block, const char * & data) {
+	
+	glBindTexture(GL_TEXTURE_2D, tex);
+	renderer->GetTextureStage(0)->current = this;
+	
+	if(renderer->getMaxAnisotropy() > 1.f) {
+		glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, renderer->getMaxAnisotropy());
+	}
+	
+	for(int level = 0; level < texturecache::levelCount(m_size); level++) {
+		Vec2i size = texturecache::levelSize(m_size, level);
+		size_t bytes = texturecache::levelBytes(m_size, level, block);
+		glCompressedTexImage2D(GL_TEXTURE_2D, level, GLenum(internal), size.x, size.y, 0, GLsizei(bytes), data);
+		data += bytes;
+	}
+	
+}
+
+bool GLTexture::readCompressed(GLint internal, size_t block, std::string & data) const {
+	
+	glBindTexture(GL_TEXTURE_2D, tex);
+	renderer->GetTextureStage(0)->current = const_cast<GLTexture *>(this);
+	
+	for(int level = 0; level < texturecache::levelCount(m_size); level++) {
+		Vec2i size = texturecache::levelSize(m_size, level);
+		size_t bytes = texturecache::levelBytes(m_size, level, block);
+		GLint width = 0, height = 0, format = 0, stored = 0;
+		glGetTexLevelParameteriv(GL_TEXTURE_2D, level, GL_TEXTURE_WIDTH, &width);
+		glGetTexLevelParameteriv(GL_TEXTURE_2D, level, GL_TEXTURE_HEIGHT, &height);
+		glGetTexLevelParameteriv(GL_TEXTURE_2D, level, GL_TEXTURE_INTERNAL_FORMAT, &format);
+		if(width != size.x || height != size.y || format != internal) {
+			return false;
+		}
+		glGetTexLevelParameteriv(GL_TEXTURE_2D, level, GL_TEXTURE_COMPRESSED_IMAGE_SIZE, &stored);
+		if(stored < 0 || size_t(stored) != bytes) {
+			return false;
+		}
+		size_t end = data.size();
+		data.resize(end + bytes);
+		glGetCompressedTexImage(GL_TEXTURE_2D, level, data.data() + end);
+	}
+	
+	return true;
+}
+
+void GLTexture::readGray(int limit, std::vector<unsigned char> & data, int & width, int & height) const {
+	
+	data.clear();
+	if(tex == GL_NONE) {
+		return;
+	}
+	glBindTexture(GL_TEXTURE_2D, tex);
+	renderer->GetTextureStage(0)->current = const_cast<GLTexture *>(this);
+	
+	for(int level = 0; level < 16; level++) {
+		GLint w = 0, h = 0;
+		glGetTexLevelParameteriv(GL_TEXTURE_2D, level, GL_TEXTURE_WIDTH, &w);
+		glGetTexLevelParameteriv(GL_TEXTURE_2D, level, GL_TEXTURE_HEIGHT, &h);
+		if(w <= 0 || h <= 0) {
+			return;
+		}
+		if(w <= limit && h <= limit) {
+			width = w;
+			height = h;
+			data.resize(size_t(w) * size_t(h));
+			glPixelStorei(GL_PACK_ALIGNMENT, 1);
+			glGetTexImage(GL_TEXTURE_2D, level, GL_RED, GL_UNSIGNED_BYTE, data.data());
+			return;
+		}
+	}
+	
+}
+
+void GLTexture::storeCached() {
+	
+	if(!hasBlockCompression() || !hasMipmaps() || getStoredSize() != getSize()
+	   || getSize().x < 512 || getSize().y < 512 || !texturecache::canStore(m_filename)) {
+		return;
+	}
+	
+	texturecache::Entry entry;
+	entry.size = getSize();
+	entry.alpha = hasAlpha();
+	entry.height = m_height != nullptr;
+	
+	if(!readCompressed(GL_COMPRESSED_RGBA_BPTC_UNORM_ARB, texturecache::ColorBlock, entry.data)) {
+		return;
+	}
+	if(m_height && !static_cast<const GLTexture *>(m_height.get())
+	                ->readCompressed(GL_COMPRESSED_RED_RGTC1, texturecache::HeightBlock, entry.data)) {
+		return;
+	}
+	
+	texturecache::store(m_filename, cacheSettings(), entry);
+	
 }
 
 void GLTexture::upload() {
@@ -114,6 +305,10 @@ void GLTexture::upload() {
 	
 	if(getStoredSize() != getSize()) {
 		m_flags &= ~HasMipmaps;
+	}
+	
+	if((m_flags & Compress) && hasMipmaps() && getSize().x >= 512 && getSize().y >= 512) {
+		internal = compressedFormat(format, internal);
 	}
 	
 	if(hasMipmaps()) {

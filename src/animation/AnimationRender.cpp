@@ -67,11 +67,13 @@ ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
 #include "graphics/GlobalFog.h"
 #include "graphics/GraphicsTypes.h"
 #include "graphics/Math.h"
+#include "graphics/ObjectLook.h"
 #include "graphics/Renderer.h"
 #include "graphics/Vertex.h"
 #include "graphics/data/Mesh.h"
 #include "graphics/data/MeshManipulation.h"
 #include "graphics/data/TextureContainer.h"
+#include "graphics/opengl/ModelLight.h"
 #include "graphics/texture/Texture.h"
 #include "graphics/texture/TextureStage.h"
 #include "graphics/particle/ParticleEffects.h"
@@ -124,10 +126,13 @@ static void PopOneTriangleList(RenderState baseState, TextureContainer * materia
 		GRenderer->GetTextureStage(0)->setMipMapLODBias(GLOBAL_NPC_MIPMAP_BIAS);
 	}
 	
-	EERIEDRAWPRIM(Renderer::TriangleList, bucket.data(), bucket.size());
+	if(!modellight::draw(bucket, material->m_modelLight, baseState.getFog(), *material)) {
+		EERIEDRAWPRIM(Renderer::TriangleList, bucket.data(), bucket.size());
+	}
 	
 	if(clear) {
 		bucket.clear();
+		material->m_modelLight.clear();
 	}
 	
 	if(material->userflags & POLY_LATE_MIP) {
@@ -193,6 +198,10 @@ void PopAllTriangleListOpaque(RenderState baseState, bool clear) {
 	while(pTex) {
 		PopOneTriangleList(baseState, pTex, clear);
 		pTex = pTex->m_pNext;
+	}
+	
+	if(clear) {
+		modellight::reset();
 	}
 	
 }
@@ -428,6 +437,19 @@ static TexturedVertex * GetNewVertexList(std::vector<TexturedVertex> * batch,
 	
 }
 
+//! Light data for the opaque triangle that was just added to a material, nullptr if it is not lit per pixel
+static ModelLightVertex * addModelLight(TextureContainer & material, const EERIE_FACE & face,
+                                        float invisibility, size_t row) {
+	
+	if(!row || (face.facetype & (POLY_TRANS | POLY_GLOW)) || invisibility > 0.f) {
+		return nullptr;
+	}
+	
+	size_t count = material.m_modelBatch[BatchBucket_Opaque].size();
+	material.m_modelLight.resize(count);
+	return &material.m_modelLight[count - 3];
+}
+
 void drawQuadRTP(const RenderMaterial & mat, TexturedQuad quat) {
 	
 	worldToClipSpace(quat.v[0].p, quat.v[0]);
@@ -461,6 +483,9 @@ static bool Cedric_IO_Visible(const Vec3f & pos) {
 	return !g_tiles || g_tiles->isNearActiveTile(pos);
 }
 
+//! World space normals of the model that is being drawn, vertexWorldPositions[].norm is reused for halos
+static util::HandleVector<VertexId, Vec3f> g_skeletonNormals;
+
 /* Object dynamic lighting */
 static void Cedric_ApplyLighting(ShaderLight lights[], size_t lightsCount, EERIE_3DOBJ * eobj, Skeleton * obj, const ColorMod & colorMod) {
 	
@@ -470,6 +495,8 @@ static void Cedric_ApplyLighting(ShaderLight lights[], size_t lightsCount, EERIE
 	arx_assert(eobj->vertexColors.size() == eobj->vertexlist.size());
 	arx_assert(eobj->m_boneVertices.size() == obj->bones.size());
 	
+	g_skeletonNormals.resize(eobj->vertexlist.size());
+	
 	/* Apply light on all vertices */
 	for(VertexGroupId group : obj->bones.handles()) {
 		const glm::quat & quat = obj->bones[group].anim.quat;
@@ -478,6 +505,7 @@ static void Cedric_ApplyLighting(ShaderLight lights[], size_t lightsCount, EERIE
 			const Vec3f & position = eobj->vertexWorldPositions[vertex].v;
 			Vec3f normal = quat * eobj->vertexlist[vertex].norm;
 			eobj->vertexColors[vertex] = ApplyLight(lights, lightsCount, position, normal, colorMod);
+			g_skeletonNormals[vertex] = normal;
 		}
 	}
 	
@@ -654,6 +682,8 @@ void DrawEERIEInter_Render(EERIE_3DOBJ * eobj, const TransformInfo & t, Entity *
 
 	ColorMod colorMod;
 	colorMod.updateFromEntity(io, !io);
+	objectlook::Choice look(io);
+	colorMod.factor *= look.tint();
 
 	Vec3f tv = t.pos;
 
@@ -669,7 +699,9 @@ void DrawEERIEInter_Render(EERIE_3DOBJ * eobj, const TransformInfo & t, Entity *
 	UpdateLlights(lights, lightsCount, tv, false);
 	
 	arx_assert(eobj->vertexColors.size() == eobj->vertexWorldPositions.size());
-		
+	
+	size_t lightRow = modellight::addModel(tv, lights, lightsCount, colorMod, useFaceNormal ? 0.5f : 1.f, io);
+	
 	for(size_t i = 0; i < eobj->facelist.size(); i++) {
 		const EERIE_FACE & face = eobj->facelist[i];
 		
@@ -681,9 +713,11 @@ void DrawEERIEInter_Render(EERIE_3DOBJ * eobj, const TransformInfo & t, Entity *
 		if(!pTex) {
 			continue;
 		}
+		pTex = look.of(pTex);
 		
 		float fTransp = 0.f;
 		TexturedVertex * tvList = GetNewVertexList(pTex->m_modelBatch, face, invisibility, fTransp);
+		ModelLightVertex * lightList = addModelLight(*pTex, face, invisibility, lightRow);
 		
 		for(size_t n = 0; n < 3; n++) {
 			
@@ -692,6 +726,12 @@ void DrawEERIEInter_Render(EERIE_3DOBJ * eobj, const TransformInfo & t, Entity *
 			float diffuse = useFaceNormal ? 0.5f : 1.f;
 			
 			eobj->vertexColors[face.vid[n]] = ApplyLight(lights, lightsCount, position, normal, colorMod, diffuse);
+			
+			if(lightList) {
+				lightList[n].position = position;
+				lightList[n].row = float(lightRow);
+				lightList[n].normal = normal;
+			}
 			
 			tvList[n].p = Vec3f(eobj->vertexClipPositions[face.vid[n]]);
 			tvList[n].w = eobj->vertexClipPositions[face.vid[n]].w;
@@ -974,7 +1014,8 @@ static void AddAnimatedObjectHalo(const HaloInfo & haloInfo, const VertexId * pa
 }
 
 static void Cedric_RenderObject(EERIE_3DOBJ * eobj, Skeleton * obj, Entity * io,
-                                const Vec3f & pos, float invisibility) {
+                                const Vec3f & pos, float invisibility, size_t lightRow,
+                                objectlook::Choice & look) {
 	
 	ARX_PROFILE_FUNC();
 	
@@ -1030,6 +1071,7 @@ static void Cedric_RenderObject(EERIE_3DOBJ * eobj, Skeleton * obj, Entity * io,
 		if(!pTex) {
 			continue;
 		}
+		pTex = look.of(pTex);
 		
 		float fTransp = 0.f;
 		
@@ -1040,6 +1082,14 @@ static void Cedric_RenderObject(EERIE_3DOBJ * eobj, Skeleton * obj, Entity * io,
 			tvList[n].w = eobj->vertexClipPositions[face.vid[n]].w;
 			tvList[n].uv = Vec2f(face.u[n], face.v[n]);
 			tvList[n].color = eobj->vertexColors[face.vid[n]];
+		}
+		
+		if(ModelLightVertex * lightList = addModelLight(*pTex, face, invisibility, lightRow)) {
+			for(size_t n = 0; n < 3; n++) {
+				lightList[n].position = eobj->vertexWorldPositions[face.vid[n]].v;
+				lightList[n].row = float(lightRow);
+				lightList[n].normal = g_skeletonNormals[face.vid[n]];
+			}
 		}
 		
 		if((face.facetype & POLY_TRANS) || invisibility > 0.f) {
@@ -1069,6 +1119,8 @@ static void Cedric_AnimateDrawEntityRender(EERIE_3DOBJ * eobj, const Vec3f & pos
 	
 	ColorMod colorMod;
 	colorMod.updateFromEntity(io);
+	objectlook::Choice look(io);
+	colorMod.factor *= look.tint();
 	
 	/* Get nearest lights */
 	Vec3f tv = pos;
@@ -1085,7 +1137,9 @@ static void Cedric_AnimateDrawEntityRender(EERIE_3DOBJ * eobj, const Vec3f & pos
 	
 	Cedric_ApplyLighting(lights, lightsCount, eobj, obj, colorMod);
 	
-	Cedric_RenderObject(eobj, obj, io, pos, invisibility);
+	size_t lightRow = modellight::addModel(tv, lights, lightsCount, colorMod, 1.f, io);
+	
+	Cedric_RenderObject(eobj, obj, io, pos, invisibility, lightRow, look);
 	
 	// Now we can render Linked Objects
 	for(const EERIE_LINKED & link : eobj->linked) {
