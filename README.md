@@ -12,7 +12,9 @@ ___|__  #  |     /         \     |  #  _|___
 _|____|____|___/_____________\___|____|____|
 ```
 
-![A corridor in the remaster, lit by a torch](docs/images/torch-corridor.jpg)
+![A corridor lit by a torch, before and after](docs/images/corridor.jpg)
+
+*Left: original. Right: remaster.*
 
 A visual remaster of Arx Fatalis (2002), built on [Arx Libertatis](https://arx-libertatis.org/).
 
@@ -32,6 +34,10 @@ Enjoy :)
 - **HD textures**
 
 Physics and gameplay stay the same for now.
+
+| | |
+|---|---|
+| ![A barred door, before and after](docs/images/door.jpg) | ![A guard's table, before and after](docs/images/table.jpg) |
 
 ## Planned 
 
